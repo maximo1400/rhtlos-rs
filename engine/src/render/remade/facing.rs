@@ -3,8 +3,9 @@
 //! still show just that, the painting is drawn; what is theirs comes from the HD pack if there is one, whatever its
 //! options say, and fades into the painting.
 
-use super::ahead::{Ahead, for_all, spread_out};
-use super::ground::Rgb;
+use super::ahead::{Ahead, for_all, lock};
+use super::cache::{CacheKey, FacingCache, facing_key};
+use super::ground::GroundSource;
 use super::relight::{blur, stretched};
 use super::{Image, Picture, calm, is_checkered, moving};
 use crate::formats::backdrop::Image565;
@@ -15,9 +16,10 @@ use crate::render::{Camera, SceneRenderer, profile};
 use crate::scene::{Placement, Scene, SpriteKind};
 use anyhow::Result;
 use sdl3::render::{Canvas, RenderTarget, Texture};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// By how much a sprite must differ from the old ground to count as something else, and to count wholly: one step of
 /// 16-bit colour is 8.
@@ -32,6 +34,7 @@ const WHEEL: &str = "Leicester - riviere_b3";
 
 /// The ground around one sprite, old and new.
 struct Site {
+    #[allow(dead_code)]
     at: (i32, i32),
     size: (usize, usize),
     old: Vec<[u8; 3]>,
@@ -45,16 +48,172 @@ struct Site {
     exact: Vec<bool>,
 }
 
+/// Lightweight site descriptor; the full [`Site`] (ground cuts, water mean, exact masks) is built on first use.
+struct LazySite {
+    at: (i32, i32),
+    size: (usize, usize),
+    name: String,
+    kind: SpriteKind,
+    frames: Vec<(u32, i32, i32)>,
+    built: OnceLock<Site>,
+}
+
+impl LazySite {
+    fn place(&self, p: &Placement, (w, h): (usize, usize)) -> Option<(usize, usize)> {
+        let (x, y) = (usize::try_from(p.x - self.at.0).ok()?, usize::try_from(p.y - self.at.1).ok()?);
+        (x + w <= self.size.0 && y + h <= self.size.1).then_some((x, y))
+    }
+
+    fn get(&self, old: &Image565, bank: &SpriteBank, ground: &GroundSource) -> Result<&Site> {
+        if let Some(s) = self.built.get() {
+            return Ok(s);
+        }
+        let ((l, t), size) = (self.at, self.size);
+        let (r, b) = (l + size.0 as i32, t + size.1 as i32);
+        let at = |v: i32, n: u32| v.clamp(0, n as i32 - 1) as usize;
+        let under = (t..b).flat_map(|y| (l..r).map(move |x| (x, y)));
+        let old_px: Vec<_> = under.map(|(x, y)| rgb565_to_rgb888(old.pixels[at(y, old.height) * old.width as usize + at(x, old.width)])).collect();
+        let wheel = self.name == WHEEL;
+        let water = if !wheel && (calm::is_water(&self.name) || self.name.contains("bulles")) {
+            let mut sums = vec![[0u32; 4]; old_px.len()];
+            for &(frame, fx, fy) in &self.frames {
+                let (w, _, px) = bank.decode_565(frame)?;
+                let (x, y) = ((fx - l) as usize, (fy - t) as usize);
+                for (i, &c) in px.iter().enumerate().filter(|(_, c)| !clear(**c)) {
+                    let sum = &mut sums[(y + i / w as usize) * size.0 + x + i % w as usize];
+                    sum.iter_mut().zip(rgb565_to_rgb888(c).into_iter().chain([1])).for_each(|(s, v)| *s += u32::from(v));
+                }
+            }
+            Some(sums.iter().map(|s| std::array::from_fn(|c| ((s[c] + s[3] / 2) / s[3].max(1)) as u8)).collect())
+        } else {
+            None
+        };
+        // Walls and roofs repeat the old ground exactly or not at all [data]. What moves, a drawbridge or its winch,
+        // may have a piece of ground with it, in every frame. With a single frame it is a wall too, whatever its name.
+        let exact = if wheel || self.name.to_lowercase().contains("patch") {
+            vec![true; old_px.len()]
+        } else if self.kind == SpriteKind::Element {
+            Vec::new()
+        } else {
+            let (mut covered, mut all) = (vec![0; old_px.len()], 0);
+            for &(frame, fx, fy) in &self.frames {
+                let (w, _, px) = bank.decode_565(frame)?;
+                if px.len() < 2 {
+                    continue;
+                }
+                all += 1;
+                let (x, y) = ((fx - l) as usize, (fy - t) as usize);
+                for i in (0..px.len()).filter(|&i| !clear(px[i])) {
+                    covered[(y + i / w as usize) * size.0 + x + i % w as usize] += 1;
+                }
+            }
+            covered.into_iter().map(|n| all == 1 || n < all).collect()
+        };
+        let built = Site {
+            at: (l, t),
+            size,
+            old: old_px,
+            new: ground.cut_full(2 * l, 2 * t, 2 * size.0, 2 * size.1)?,
+            water,
+            smoke: self.name.contains("fumee"),
+            exact,
+        };
+        let _ = self.built.set(built);
+        Ok(self.built.get().expect("just set"))
+    }
+}
+
+/// Lazily uploaded textures for one facing frame: each zoom level is uploaded only when needed.
+struct Made<'tc> {
+    tex: [Option<Texture<'tc>>; 2],
+    img: [Option<Image>; 2],
+}
+
+/// Collects computed facings and writes the `.rhf` disk cache once all `big` frames are ready,
+/// or writes the already-computed subset on drop so even short runs populate the cache.
+struct FacingRecorder {
+    key: CacheKey,
+    keys: Vec<Key>,
+    slots: Vec<Mutex<Option<Arc<Option<[Image; 2]>>>>>,
+    done: AtomicUsize,
+    started: AtomicBool,
+    had_partial: bool,
+    writer: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl FacingRecorder {
+    fn record(&self, n: usize, value: Arc<Option<[Image; 2]>>) {
+        let mut slot = lock(&self.slots[n]);
+        if slot.is_some() {
+            return;
+        }
+        *slot = Some(value);
+        drop(slot);
+        if self.done.fetch_add(1, Ordering::AcqRel) + 1 == self.keys.len() && !self.started.swap(true, Ordering::AcqRel) {
+            let kept: Vec<Arc<Option<[Image; 2]>>> = self.slots.iter().filter_map(|s| lock(s).take()).collect();
+            if kept.len() != self.keys.len() {
+                return;
+            }
+            let (key, keys) = (self.key, self.keys.clone());
+            let handle = std::thread::spawn(move || {
+                let items: Vec<(Key, Option<&[Image; 2]>)> = keys.iter().copied().zip(kept.iter().map(|v| v.as_ref().as_ref())).collect();
+                let _ = FacingCache::write(key, &items);
+            });
+            *lock(&self.writer) = Some(handle);
+        }
+    }
+    fn flush(&self) {
+        if let Some(h) = lock(&self.writer).take() {
+            let _ = h.join();
+            return;
+        }
+        // If no cache file existed yet and some frames finished, save those so the next run hits them.
+        if !self.had_partial && self.done.load(Ordering::Acquire) > 0 && !self.started.swap(true, Ordering::AcqRel) {
+            let mut pairs: Vec<(Key, Arc<Option<[Image; 2]>>)> = Vec::new();
+            for (i, slot) in self.slots.iter().enumerate() {
+                if let Some(val) = lock(slot).take() {
+                    pairs.push((self.keys[i], val));
+                }
+            }
+            if !pairs.is_empty() {
+                let items: Vec<(Key, Option<&[Image; 2]>)> = pairs.iter().map(|(k, v)| (*k, v.as_ref().as_ref())).collect();
+                let _ = FacingCache::write(self.key, &items);
+            }
+        }
+    }
+}
+
+impl Drop for FacingRecorder {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
 pub(super) struct Facings<'tc> {
-    sites: Arc<Vec<Site>>,
+    sites: Arc<Vec<LazySite>>,
+    old: Arc<Image565>,
+    ground: Arc<GroundSource>,
     /// By bank frame: an object may stand in several places.
     sites_of: HashMap<u32, Vec<usize>>,
-    /// Each frame where it is drawn, at twice the original's size and at that size; made when first drawn, `None` if
-    /// the original's own is drawn.
-    made: RefCell<HashMap<Key, Option<[Texture<'tc>; 2]>>>,
-    /// The big ones, walls, rooms and water, are made by other threads: their places in that work.
+    /// Each frame where it is drawn, uploaded per zoom level on demand; `None` if the original's own is drawn.
+    made: RefCell<HashMap<Key, Option<Made<'tc>>>>,
+    /// Warm disk cache of pre-computed facings, if present.
+    cache: Option<Arc<FacingCache>>,
+    /// The precomputed frames in order, and their index by key.
+    big_keys: Vec<Key>,
     big: HashMap<Key, usize>,
-    ahead: Ahead<Result<Option<[Image; 2]>>>,
+    ahead: Option<Ahead<Result<Arc<Option<[Image; 2]>>>>>,
+    recorder: Option<Arc<FacingRecorder>>,
+    preupload_next: Cell<usize>,
+}
+
+impl Drop for Facings<'_> {
+    fn drop(&mut self) {
+        self.ahead = None;
+        if let Some(rec) = &self.recorder {
+            rec.flush();
+        }
+    }
 }
 
 /// Bank frame and where it lies.
@@ -93,7 +252,7 @@ impl Facings<'_> {
 }
 
 /// The site of a placed frame, and where in it.
-fn site(sites: &[Site], sites_of: &HashMap<u32, Vec<usize>>, bank: &SpriteBank, p: &Placement) -> Option<(usize, (usize, usize))> {
+fn site(sites: &[LazySite], sites_of: &HashMap<u32, Vec<usize>>, bank: &SpriteBank, p: &Placement) -> Option<(usize, (usize, usize))> {
     let size = bank.frame(p.bank_frame).map(|f| (f.width.into(), f.height.into()))?;
     sites_of.get(&p.bank_frame)?.iter().find_map(|&i| Some((i, sites[i].place(p, size)?)))
 }
@@ -110,6 +269,7 @@ fn uncovered(ground: [u8; 4], a: f32) -> [f32; 4] {
 
 impl Site {
     /// Where in the site a frame of this size lies, if it does.
+    #[allow(dead_code)]
     fn place(&self, p: &Placement, (w, h): (usize, usize)) -> Option<(usize, usize)> {
         let (x, y) = (usize::try_from(p.x - self.at.0).ok()?, usize::try_from(p.y - self.at.1).ok()?);
         (x + w <= self.size.0 && y + h <= self.size.1).then_some((x, y))
@@ -279,9 +439,9 @@ impl Site {
 }
 
 impl<'tc, C> SceneRenderer<'tc, C> {
-    /// Remember the ground under everything in this town that `skip` does not name. `new` is twice the size of the old.
-    pub(super) fn find_facings(&self, scene: &Scene, new: &Rgb, skip: impl Fn(u32) -> bool) -> Result<Facings<'tc>> {
-        let old: &Arc<Image565> = &scene.backdrop;
+    /// Remember the ground under everything in this town that `skip` does not name. `ground` is twice the size of the old.
+    pub(super) fn find_facings(&self, scene: &Scene, ground: Arc<GroundSource>, skip: impl Fn(u32) -> bool) -> Result<Facings<'tc>> {
+        let old = Arc::clone(&scene.backdrop);
         let bank = self.bank;
         fn frames(object: &RhsObject) -> Vec<&RhsFrame> {
             object.groups.iter().flat_map(|g| &g.frames).collect()
@@ -293,88 +453,117 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let big = frames.iter().any(|f| bank.frame(f.bank_frame).is_some_and(|b| b.width > 1 && b.height > 1));
             big && !frames.iter().any(|f| skip(f.bank_frame) || moving::has(f.bank_frame))
         }).collect();
-        let study = |(object, origin, kind): (&RhsObject, (i32, i32), SpriteKind)| -> Result<Option<Site>> {
-            let frames = frames(object);
-            let rects = frames.iter().filter_map(|f| {
+        let (mut sites, mut sites_of) = (Vec::new(), HashMap::<u32, Vec<usize>>::new());
+        for (object, origin, kind) in things {
+            let f_list = frames(object);
+            let rects = f_list.iter().filter_map(|f| {
                 let b = bank.frame(f.bank_frame)?;
                 let (x, y) = (origin.0 + i32::from(f.x), origin.1 + i32::from(f.y));
                 Some((x, y, x + i32::from(b.width), y + i32::from(b.height)))
             });
-            let Some((l, t, r, b)) = rects.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else { return Ok(None) };
-            let size = ((r - l) as usize, (b - t) as usize);
-            let at = |v: i32, n: u32| v.clamp(0, n as i32 - 1) as usize;
-            let under = (t..b).flat_map(|y| (l..r).map(move |x| (x, y)));
-            let old: Vec<_> = under.map(|(x, y)| rgb565_to_rgb888(old.pixels[at(y, old.height) * old.width as usize + at(x, old.width)])).collect();
-            let wheel = object.name == WHEEL;
-            let water = if !wheel && (calm::is_water(&object.name) || object.name.contains("bulles")) {
-                let mut sums = vec![[0u32; 4]; old.len()];
-                for f in &frames {
-                    let (w, _, px) = bank.decode_565(f.bank_frame)?;
-                    let (x, y) = ((origin.0 + i32::from(f.x) - l) as usize, (origin.1 + i32::from(f.y) - t) as usize);
-                    for (i, &c) in px.iter().enumerate().filter(|(_, c)| !clear(**c)) {
-                        let sum = &mut sums[(y + i / w as usize) * size.0 + x + i % w as usize];
-                        sum.iter_mut().zip(rgb565_to_rgb888(c).into_iter().chain([1])).for_each(|(s, v)| *s += u32::from(v));
-                    }
-                }
-                Some(sums.iter().map(|s| std::array::from_fn(|c| ((s[c] + s[3] / 2) / s[3].max(1)) as u8)).collect())
-            } else {
-                None
-            };
-            // Walls and roofs repeat the old ground exactly or not at all [data]. What moves, a drawbridge or its winch,
-            // may have a piece of ground with it, in every frame. With a single frame it is a wall too, whatever its name.
-            let exact = if wheel || object.name.to_lowercase().contains("patch") {
-                vec![true; old.len()]
-            } else if kind == SpriteKind::Element {
-                Vec::new()
-            } else {
-                let (mut covered, mut all) = (vec![0; old.len()], 0);
-                for f in &frames {
-                    let (w, _, px) = bank.decode_565(f.bank_frame)?;
-                    if px.len() < 2 {
-                        continue;
-                    }
-                    all += 1;
-                    let (x, y) = ((origin.0 + i32::from(f.x) - l) as usize, (origin.1 + i32::from(f.y) - t) as usize);
-                    for i in (0..px.len()).filter(|&i| !clear(px[i])) {
-                        covered[(y + i / w as usize) * size.0 + x + i % w as usize] += 1;
-                    }
-                }
-                covered.into_iter().map(|n| all == 1 || n < all).collect()
-            };
-            Ok(Some(Site {
+            let Some((l, t, r, b)) = rects.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else { continue };
+            let idx = sites.len();
+            let mut placed = Vec::with_capacity(f_list.len());
+            for f in &f_list {
+                sites_of.entry(f.bank_frame).or_default().push(idx);
+                placed.push((f.bank_frame, origin.0 + i32::from(f.x), origin.1 + i32::from(f.y)));
+            }
+            sites.push(LazySite {
                 at: (l, t),
-                size,
-                old,
-                new: new.cut(2 * l, 2 * t, 2 * size.0, 2 * size.1),
-                water,
-                smoke: object.name.contains("fumee"),
-                exact,
-            }))
-        };
-        let mut found = spread_out(things.len(), |i| study(things[i]).transpose().map(|site| (i, site)));
-        found.sort_unstable_by_key(|f| f.0);
-        let (mut sites, mut sites_of) = (Vec::new(), HashMap::<u32, Vec<usize>>::new());
-        for (i, site) in found {
-            frames(things[i].0).iter().for_each(|f| sites_of.entry(f.bank_frame).or_default().push(sites.len()));
-            sites.push(site?);
+                size: ((r - l) as usize, (b - t) as usize),
+                name: object.name.clone(),
+                kind,
+                frames: placed,
+                built: OnceLock::new(),
+            });
         }
         let mut big = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let patches = scene.sprites.iter().filter(|s| s.kind == SpriteKind::Patch).flat_map(|s| s.object().groups.iter().filter_map(|g| g.frames.first()).map(move |f| (s, f)));
         let others = scene.sprites.iter().filter(|s| s.kind != SpriteKind::Patch).flat_map(|s| s.group().frames.iter().map(move |f| (s, f)));
         for (s, f) in patches.chain(others) {
             let p = Placement { bank_frame: f.bank_frame, x: s.origin.0 + i32::from(f.x), y: s.origin.1 + i32::from(f.y) };
-            if bank.frame(p.bank_frame).is_some_and(|b| u32::from(b.width) * u32::from(b.height) > BIG) {
-                big.extend(site(&sites, &sites_of, bank, &p).map(|(i, at)| ((p.bank_frame, p.x, p.y), i, at)));
+            let key = (p.bank_frame, p.x, p.y);
+            if seen.insert(key) && bank.frame(p.bank_frame).is_some_and(|b| u32::from(b.width) * u32::from(b.height) > BIG / 2) {
+                big.extend(site(&sites, &sites_of, bank, &p).map(|(i, at)| (key, i, at)));
             }
         }
         big.sort_by_key(|&((frame, ..), ..)| bank.frame(frame).map(|b| std::cmp::Reverse(u32::from(b.width) * u32::from(b.height))));
-        let (sites, bank) = (Arc::new(sites), bank.clone());
-        let places = big.iter().enumerate().map(|(n, b)| (b.0, n)).collect();
-        let ahead = {
-            let sites = Arc::clone(&sites);
-            Ahead::new(big.len(), move |n| sites[big[n].1].make(&bank, big[n].2, big[n].0.0))
+        let big_keys: Vec<Key> = big.iter().map(|b| b.0).collect();
+        let places: HashMap<Key, usize> = big_keys.iter().enumerate().map(|(n, &k)| (k, n)).collect();
+
+        let key_entries: Vec<_> = big
+            .iter()
+            .filter_map(|&((frame, x, y), si, _)| {
+                let info = bank.frame(frame)?;
+                let ls = &sites[si];
+                let flags = u8::from(ls.kind == SpriteKind::Element)
+                    | (u8::from(ls.name == WHEEL) << 1)
+                    | (u8::from(ls.name.contains("fumee")) << 2)
+                    | (u8::from(ls.name.to_lowercase().contains("patch")) << 3);
+                Some((frame, x, y, info.width, info.height, info.offset, info.size, info.palette, flags))
+            })
+            .collect();
+        let cache_key = ground.cache_key().and_then(|gk| facing_key(gk, &key_entries));
+        let cache = cache_key.and_then(FacingCache::open).map(Arc::new);
+        let all_cached = cache.as_ref().is_some_and(|c| big_keys.iter().all(|&k| c.has(k)));
+        let sites = Arc::new(sites);
+        let (ahead, recorder) = if all_cached {
+            (None, None)
+        } else {
+            let had_partial = cache.is_some();
+            let recorder = cache_key.filter(|_| !big_keys.is_empty()).map(|key| {
+                Arc::new(FacingRecorder {
+                    key,
+                    keys: big_keys.clone(),
+                    slots: (0..big_keys.len()).map(|_| Mutex::new(None)).collect(),
+                    done: AtomicUsize::new(0),
+                    started: AtomicBool::new(false),
+                    had_partial,
+                    writer: Mutex::new(None),
+                })
+            });
+            let (sites_bg, old_bg, ground_bg, bank_bg, rec_bg, cache_bg) = (
+                Arc::clone(&sites),
+                Arc::clone(&old),
+                Arc::clone(&ground),
+                bank.clone(),
+                recorder.clone(),
+                cache.clone(),
+            );
+            let ahead = Ahead::new(big.len(), move |n| {
+                let (key, si, at) = big[n];
+                if let Some(c) = &cache_bg
+                    && let (Some(Ok(a)), Some(Ok(b))) = (c.get(key, 0), c.get(key, 1))
+                {
+                    let imgs = Arc::new(a.zip(b).map(|(a, b)| [a, b]));
+                    if let Some(rec) = &rec_bg {
+                        rec.record(n, Arc::clone(&imgs));
+                    }
+                    return Ok(imgs);
+                }
+                let s = sites_bg[si].get(&old_bg, &bank_bg, &ground_bg)?;
+                let imgs = Arc::new(s.make(&bank_bg, at, key.0)?);
+                if let Some(rec) = &rec_bg {
+                    rec.record(n, Arc::clone(&imgs));
+                }
+                Ok(imgs)
+            });
+            (Some(ahead), recorder)
         };
-        Ok(Facings { sites, sites_of, made: RefCell::default(), big: places, ahead })
+        Ok(Facings {
+            sites,
+            old,
+            ground,
+            sites_of,
+            made: RefCell::default(),
+            cache,
+            big_keys,
+            big: places,
+            ahead,
+            recorder,
+            preupload_next: Cell::new(0),
+        })
     }
 
     pub(super) fn draw_facing<T: RenderTarget<Context = C>>(
@@ -383,24 +572,160 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if !facings.has(p.bank_frame) {
             return Ok(false);
         }
-        self.prepare(facings, p)?;
+        let level = usize::from(cam.zoom <= 1.);
+        self.prepare_facing(facings, p, level)?;
         let made = facings.made.borrow();
-        let Some(Some(textures)) = made.get(&(p.bank_frame, p.x, p.y)) else { return Ok(false) };
-        let (tex, k) = if cam.zoom <= 1. { (&textures[1], 1.) } else { (&textures[0], 0.5) };
+        let Some(Some(entry)) = made.get(&(p.bank_frame, p.x, p.y)) else { return Ok(false) };
+        let Some(tex) = entry.tex[level].as_ref() else { return Ok(false) };
+        let k = if level == 1 { 1. } else { 0.5 };
         canvas.copy(tex, None, cam.rect(p.x as f32, p.y as f32, tex.width() as f32 * k, tex.height() as f32 * k))?;
         profile::copies(1);
         Ok(true)
     }
 
-    fn prepare(&self, facings: &Facings<'tc>, p: &Placement) -> Result<()> {
-        let key = (p.bank_frame, p.x, p.y);
-        if facings.made.borrow().contains_key(&key) {
+    /// Pre-upload one large ready facing texture (>= 16k original px, e.g. building walls) on an idle frame.
+    pub(super) fn preupload_facing(&self, facings: &Facings<'tc>, zoom: f32) -> Result<()> {
+        const HUGE: u32 = 16_000;
+        let level = usize::from(zoom <= 1.);
+        let total = facings.big_keys.len();
+        if total == 0 {
             return Ok(());
         }
-        let make = || site(&facings.sites, &facings.sites_of, self.bank, p).map(|(i, at)| facings.sites[i].make(self.bank, at, p.bank_frame));
-        let made = facings.big.get(&key).and_then(|&n| facings.ahead.take(n)).or_else(make).transpose()?.flatten();
-        let textures = made.map(|m| self.textures(&m)).transpose()?;
-        facings.made.borrow_mut().insert(key, textures);
+        let start = facings.preupload_next.get() % total;
+        for step in 0..total {
+            let n = (start + step) % total;
+            let key = facings.big_keys[n];
+            if self.bank.frame(key.0).is_none_or(|b| u32::from(b.width) * u32::from(b.height) < HUGE) {
+                continue;
+            }
+            let needs = {
+                let made = facings.made.borrow();
+                match made.get(&key) {
+                    Some(None) => false,
+                    Some(Some(m)) => m.tex[level].is_none(),
+                    None => true,
+                }
+            };
+            if !needs {
+                continue;
+            }
+            if let Some(cache) = &facings.cache
+                && let Some(Ok(opt)) = cache.get(key, level)
+            {
+                let mut made = facings.made.borrow_mut();
+                match opt {
+                    None => { made.insert(key, None); }
+                    Some(img) => {
+                        let tex = self.texture(&img)?;
+                        let entry = made.entry(key).or_insert_with(|| Some(Made { tex: [None, None], img: [None, None] })).as_mut().unwrap();
+                        entry.tex[level] = Some(tex);
+                    }
+                }
+                facings.preupload_next.set((n + 1) % total);
+                return Ok(());
+            }
+            let pending_img = facings.made.borrow_mut().get_mut(&key).and_then(|o| o.as_mut()).and_then(|m| m.img[level].take());
+            if let Some(img) = pending_img {
+                let tex = self.texture(&img)?;
+                if let Some(Some(m)) = facings.made.borrow_mut().get_mut(&key) {
+                    m.tex[level] = Some(tex);
+                }
+                facings.preupload_next.set((n + 1) % total);
+                return Ok(());
+            }
+            if let Some(ahead) = &facings.ahead
+                && let Some(res) = ahead.try_take_ready(n)
+            {
+                let pair = res?;
+                let mut entry = pair.as_ref().as_ref().map(|[a, b]| Made {
+                    tex: [None, None],
+                    img: [
+                        Some(Image { w: a.w, h: a.h, rgba: a.rgba.clone() }),
+                        Some(Image { w: b.w, h: b.h, rgba: b.rgba.clone() }),
+                    ],
+                });
+                if let Some(m) = entry.as_mut()
+                    && let Some(img) = m.img[level].take()
+                {
+                    m.tex[level] = Some(self.texture(&img)?);
+                }
+                facings.made.borrow_mut().insert(key, entry);
+                facings.preupload_next.set((n + 1) % total);
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    fn prepare_facing(&self, facings: &Facings<'tc>, p: &Placement, level: usize) -> Result<()> {
+        let key = (p.bank_frame, p.x, p.y);
+        {
+            let mut made = facings.made.borrow_mut();
+            if let Some(slot) = made.get_mut(&key) {
+                let Some(entry) = slot.as_mut() else { return Ok(()) };
+                if entry.tex[level].is_some() {
+                    return Ok(());
+                }
+                if let Some(img) = entry.img[level].take() {
+                    entry.tex[level] = Some(self.texture(&img)?);
+                    return Ok(());
+                }
+                if let Some(cache) = &facings.cache
+                    && let Some(Ok(Some(img))) = cache.get(key, level)
+                {
+                    entry.tex[level] = Some(self.texture(&img)?);
+                    return Ok(());
+                }
+                // Cache read failed or missing: drop and fall through to recompute.
+                made.remove(&key);
+            }
+        }
+        // Try warm disk cache first (reads only the needed zoom level).
+        if let Some(cache) = &facings.cache
+            && let Some(Ok(opt)) = cache.get(key, level)
+        {
+            let entry = match opt {
+                None => None,
+                Some(img) => {
+                    let mut tex = [None, None];
+                    tex[level] = Some(self.texture(&img)?);
+                    Some(Made { tex, img: [None, None] })
+                }
+            };
+            facings.made.borrow_mut().insert(key, entry);
+            return Ok(());
+        }
+        // Otherwise take from Ahead or compute lazily.
+        let make = || {
+            site(&facings.sites, &facings.sites_of, self.bank, p).map(|(i, at)| {
+                let s = facings.sites[i].get(&facings.old, self.bank, &facings.ground)?;
+                Ok::<_, anyhow::Error>(Arc::new(s.make(self.bank, at, p.bank_frame)?))
+            })
+        };
+        let made = facings
+            .big
+            .get(&key)
+            .and_then(|&n| facings.ahead.as_ref()?.take(n))
+            .or_else(make)
+            .transpose()?;
+        let entry = match made.and_then(|arc| match Arc::try_unwrap(arc) {
+            Ok(opt) => opt,
+            Err(arc) => arc.as_ref().as_ref().map(|[a, b]| [
+                Image { w: a.w, h: a.h, rgba: a.rgba.clone() },
+                Image { w: b.w, h: b.h, rgba: b.rgba.clone() },
+            ]),
+        }) {
+            None => None,
+            Some([full, half]) => {
+                let mut imgs = [Some(full), Some(half)];
+                let mut tex = [None, None];
+                if let Some(img) = imgs[level].take() {
+                    tex[level] = Some(self.texture(&img)?);
+                }
+                Some(Made { tex, img: imgs })
+            }
+        };
+        facings.made.borrow_mut().insert(key, entry);
         Ok(())
     }
 }

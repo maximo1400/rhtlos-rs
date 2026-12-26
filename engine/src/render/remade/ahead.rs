@@ -1,8 +1,14 @@
 //! The new art takes much computing **[eng]**: it is shared out to threads while a mission loads, and what is not on the
 //! first picture is done while it is already played.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+thread_local! {
+    /// True on a background worker thread, so nested calls stay serial instead of spawning waves of threads.
+    static IN_WORKER: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Half of the computer.
 pub(super) fn threads() -> usize {
@@ -11,6 +17,9 @@ pub(super) fn threads() -> usize {
 
 /// `work` on 0 to `n`, on a few threads. In no order.
 pub(super) fn spread_out<T: Send>(n: usize, work: impl Fn(usize) -> Option<T> + Sync) -> Vec<T> {
+    if n <= 1 || IN_WORKER.get() {
+        return (0..n).filter_map(work).collect();
+    }
     let next = AtomicUsize::new(0);
     let some = || std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)).filter(|i| *i < n)).filter_map(&work).collect::<Vec<_>>();
     std::thread::scope(|s| {
@@ -23,6 +32,10 @@ pub(super) fn spread_out<T: Send>(n: usize, work: impl Fn(usize) -> Option<T> + 
 
 /// `work` on every item, on a few threads.
 pub(super) fn for_all<T: Send>(items: Vec<T>, work: impl Fn(T) + Sync) {
+    if items.len() <= 1 || IN_WORKER.get() {
+        items.into_iter().for_each(work);
+        return;
+    }
     let items: Vec<_> = items.into_iter().map(|t| Mutex::new(Some(t))).collect();
     spread_out(items.len(), |i| lock(&items[i]).take().map(&work));
 }
@@ -45,8 +58,23 @@ pub(super) fn wide<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) struct WorkerGuard;
+
+impl WorkerGuard {
+    pub(super) fn enter() -> Self {
+        IN_WORKER.set(true);
+        Self
+    }
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        IN_WORKER.set(false);
+    }
 }
 
 enum Piece<T> {
@@ -72,9 +100,10 @@ impl<T: Send + 'static> Ahead<T> {
     pub(super) fn new(n: usize, work: impl Fn(usize) -> T + Send + Sync + 'static) -> Self {
         let pieces = (0..n).map(|_| Mutex::new(Piece::Waiting)).collect();
         let all = Arc::new(All { pieces, work: Box::new(work), next: AtomicUsize::new(0), stop: AtomicBool::new(false) });
-        for _ in 0..(threads() / 2).min(n) {
+        for _ in 0..(threads() / 2).clamp(1, 3).min(n) {
             let all = Arc::clone(&all);
             std::thread::spawn(move || {
+                let _guard = WorkerGuard::enter();
                 while !all.stop.load(Ordering::Relaxed) {
                     let i = all.next.fetch_add(1, Ordering::Relaxed);
                     let Some(piece) = all.pieces.get(i) else { break };
@@ -95,6 +124,19 @@ impl<T: Send + 'static> Ahead<T> {
             Piece::Waiting => Some((self.all.work)(i)),
             Piece::Done(t) => Some(t),
             Piece::Taken => None,
+        }
+    }
+
+    /// Piece `i` if a worker has already finished it; never blocks.
+    pub(super) fn try_take_ready(&self, i: usize) -> Option<T> {
+        let mut piece = self.all.pieces.get(i)?.try_lock().ok()?;
+        if matches!(*piece, Piece::Done(_)) {
+            match std::mem::replace(&mut *piece, Piece::Taken) {
+                Piece::Done(t) => Some(t),
+                _ => None,
+            }
+        } else {
+            None
         }
     }
 }

@@ -685,15 +685,22 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
     backdrop's contrast the frame lets through, and the light it adds. The HD pack's frames of it are dotted.
   - Cost: Derby 9.7 MB in the program and about 105 MB of textures, York 16.7 and about 145, Lincoln 16.0 and about 125, Leicester 16.2 and about 120, Nottingham 21.4 and about 160, and up to 60 more once all its water was seen.
     Frame times as with the old backdrop.
-- **Loading** (`render/remade/ahead.rs`: half the cores, 2 to 8 threads). The ground JPEGs have a restart marker after every 32 rows
-  of blocks (256 px), so bands of them are decoded side by side; without markers they load too, just slower. The light by night is
-  worked out meanwhile, piece by piece, in planes with its sums in a fixed order: the pictures do not depend on the number of threads. `Ahead` makes big
-  sprites and unpacks props in the background, largest first; whoever needs one earlier waits for that one alone. Backdrop tiles
-  become textures when first seen, and one more each frame. Of a sprite only what shows beside the painting is worked out.
-  The whole program from start to first frames, before and after these changes, medians of 7 on a very busy computer: Leicester 2.3 and
-  1.1 s by day, 2.1 and 1.5 s at night; Derby at night 1.8 and 1.35 s; Nottingham, not painted, 1.4 and 0.9 s; Tac02 1.8 and 0.95 s.
-  On a quieter one Nottingham, painted, takes 0.85 s by day, 1.25 at night and in fog; Leicester 0.85 and 1.1 s.
-  What is left is mostly the light by night and in fog.
+- **Loading** (`render/remade/ahead.rs`: half the cores, 2 to 8 threads; nested `spread_out` / `for_all` inside `Ahead` workers stay
+  serial so background threads do not oversubscribe the render thread). The town ground JPEGs have a restart marker after every 32 rows
+  of blocks (256 px = 128 original rows, matching `relight::BAND`), so `BandPool` (`ground.rs`) decodes, relights (`relight_band`,
+  span by span with reusable scratch buffers and single-pass `blur`, keeping only one span's tables in memory), and halves each band
+  on demand for the visible view first, while background workers finish the rest nearest to the view. Finished town grounds (`.rhg`,
+  memory-mapped and CRC-checked per band) and town facings (`.rhf`, CRC-checked per frame) are cached under
+  `$XDG_CACHE_HOME/robinhood/remade-v1` (`render/remade/cache.rs`), keyed by art bytes, overlays, original backdrops, and format
+  version, pruned oldest-first to stay within 1 GiB. `Facings` builds sites lazily and uploads only the zoom level drawn; `Ahead`
+  makes frames over 1,000 px in the background, largest first, and idle frames pre-upload one ready large wall (`≥ 16,000` original px).
+  2× ground tiles use a 512×512 grid at zoom > 1 and 1024×1024 at zoom ≤ 1 so every backdrop texture is at most 1026×1026 (4.2 MB);
+  visible tiles upload when needed and idle frames pre-upload one ready tile (preferring the other zoom level in view so crossing zoom 1
+  does not burst). In `ui/icons.rs`, in-mission HUD and scroll sheets are unpacked before menu and campaign sheets.
+  On `08fa4f5` vs `perf-start` (medians of 5 alternating runs, `--bench-seconds 0.04`): warm cache drops startup from 1.60–2.30 s
+  (2.43–4.61 s on a busy machine) to 0.75–0.85 s (vs 0.40–0.43 s before the remake) and peak RSS from 608–708 MiB to 361–412 MiB
+  (456–531 MiB over 15 s play); 15 s play `scene` max drops from 39–79 ms to 7–15 ms (H02/S02/H10 frame max 7–15 ms; S01 frame max
+  27–34 ms due to first-time scroll UI upload).
   People made from scratch need nothing of the kind: a frame of Robin is read and made in 1 ms (1.2 at most).
 - **Leaves** over the original's backdrops of the towns were tried twice before these were painted (branches `remake-town-trees`,
   `remake-town-trees-2`): sharp close by, but harsher than the original beside its walls. Their fine detail alone now replaces the painter's large, star-shaped leaves

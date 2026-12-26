@@ -371,50 +371,99 @@ fn backdrop_texture<'tc, C>(creator: &'tc TextureCreator<C>, img: &Image565, wor
 /// Copy nearest non-transparent neighbor RGB into `a == 0` pixels (keeping `a = 0`) so GPU
 /// bilinear filtering never interpolates toward black around sprite silhouettes.
 fn bleed_transparent_rgb(rgba: &mut [u8], w: u32, h: u32) {
+    let (wu, hu) = (w as usize, h as usize);
+    if wu == 0 || hu == 0 {
+        return;
+    }
+    let px = rgba.as_chunks_mut::<4>().0;
+    if px.iter().all(|p| p[3] != 0) {
+        return;
+    }
+    let src = px.to_vec();
+    let add = |sum: &mut [u32; 3], count: &mut u32, p: [u8; 4]| {
+        if p[3] != 0 {
+            sum[0] += u32::from(p[0]);
+            sum[1] += u32::from(p[1]);
+            sum[2] += u32::from(p[2]);
+            *count += 1;
+        }
+    };
+    // Interior rows without bounds checks.
+    if wu >= 3 && hu >= 3 {
+        for y in 1..hu - 1 {
+            let row = y * wu;
+            let (up, cur, dn) = (&src[row - wu..row], &src[row..row + wu], &src[row + wu..row + 2 * wu]);
+            let dst = &mut px[row..row + wu];
+            for x in 1..wu - 1 {
+                if cur[x][3] != 0 {
+                    continue;
+                }
+                let mut sum = [0u32; 3];
+                let mut count = 0u32;
+                add(&mut sum, &mut count, cur[x - 1]);
+                add(&mut sum, &mut count, cur[x + 1]);
+                add(&mut sum, &mut count, up[x]);
+                add(&mut sum, &mut count, dn[x]);
+                if count == 0 {
+                    add(&mut sum, &mut count, up[x - 1]);
+                    add(&mut sum, &mut count, up[x + 1]);
+                    add(&mut sum, &mut count, dn[x - 1]);
+                    add(&mut sum, &mut count, dn[x + 1]);
+                }
+                if count > 0 {
+                    dst[x][0] = (sum[0] / count) as u8;
+                    dst[x][1] = (sum[1] / count) as u8;
+                    dst[x][2] = (sum[2] / count) as u8;
+                }
+            }
+        }
+    }
+    // Border pixels (or tiny images).
     let (wi, hi) = (w as i32, h as i32);
-    let src = rgba.to_vec();
-    let stride = w as usize;
     const CARDINAL: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
     const DIAGONAL: [(i32, i32); 4] = [(-1, -1), (1, -1), (-1, 1), (1, 1)];
-    for y in 0..hi {
-        for x in 0..wi {
-            let idx = (y as usize * stride + x as usize) * 4;
-            if src[idx + 3] != 0 {
-                continue;
+    let mut border = |x: usize, y: usize| {
+        let idx = y * wu + x;
+        if src[idx][3] != 0 {
+            return;
+        }
+        let (xi, yi) = (x as i32, y as i32);
+        let mut sum = [0u32; 3];
+        let mut count = 0u32;
+        for &(dx, dy) in &CARDINAL {
+            let (nx, ny) = (xi + dx, yi + dy);
+            if nx >= 0 && nx < wi && ny >= 0 && ny < hi {
+                add(&mut sum, &mut count, src[ny as usize * wu + nx as usize]);
             }
-            let mut sum = [0u32; 3];
-            let mut count = 0u32;
-            for &(dx, dy) in &CARDINAL {
-                let (nx, ny) = (x + dx, y + dy);
+        }
+        if count == 0 {
+            for &(dx, dy) in &DIAGONAL {
+                let (nx, ny) = (xi + dx, yi + dy);
                 if nx >= 0 && nx < wi && ny >= 0 && ny < hi {
-                    let ni = (ny as usize * stride + nx as usize) * 4;
-                    if src[ni + 3] != 0 {
-                        sum[0] += src[ni] as u32;
-                        sum[1] += src[ni + 1] as u32;
-                        sum[2] += src[ni + 2] as u32;
-                        count += 1;
-                    }
+                    add(&mut sum, &mut count, src[ny as usize * wu + nx as usize]);
                 }
             }
-            if count == 0 {
-                for &(dx, dy) in &DIAGONAL {
-                    let (nx, ny) = (x + dx, y + dy);
-                    if nx >= 0 && nx < wi && ny >= 0 && ny < hi {
-                        let ni = (ny as usize * stride + nx as usize) * 4;
-                        if src[ni + 3] != 0 {
-                            sum[0] += src[ni] as u32;
-                            sum[1] += src[ni + 1] as u32;
-                            sum[2] += src[ni + 2] as u32;
-                            count += 1;
-                        }
-                    }
-                }
+        }
+        if count > 0 {
+            px[idx][0] = (sum[0] / count) as u8;
+            px[idx][1] = (sum[1] / count) as u8;
+            px[idx][2] = (sum[2] / count) as u8;
+        }
+    };
+    if wu < 3 || hu < 3 {
+        for y in 0..hu {
+            for x in 0..wu {
+                border(x, y);
             }
-            if count > 0 {
-                rgba[idx] = (sum[0] / count) as u8;
-                rgba[idx + 1] = (sum[1] / count) as u8;
-                rgba[idx + 2] = (sum[2] / count) as u8;
-            }
+        }
+    } else {
+        for x in 0..wu {
+            border(x, 0);
+            border(x, hu - 1);
+        }
+        for y in 1..hu - 1 {
+            border(0, y);
+            border(wu - 1, y);
         }
     }
 }
@@ -1270,14 +1319,14 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         self.draw_with(canvas, scene, cam, tick, opts, &mut |_, _| Ok(()))
     }
 
-    /// Make the textures of the tiles in view, and each time of one more: together they would take longer than a frame.
-    fn prepare_tiles(&mut self, img: &Image565, cam: &Camera, visible: impl Fn(&FRect) -> bool) -> Result<()> {
+    /// Make the textures of the tiles in view, and on idle frames advance one strip of an off-screen tile.
+    /// Returns `true` if a visible remade tile was uploaded on this frame.
+    fn prepare_tiles(&mut self, img: &Image565, cam: &Camera, view: (u32, u32), visible: impl Fn(&FRect) -> bool) -> Result<bool> {
         let seen = |r: &FRect| visible(&cam.rect(r.x, r.y, r.w, r.h));
         if let Some(mut tiles) = self.remade.as_mut().and_then(|r| r.tiles.take()) {
-            let world: Vec<_> = self.tiles.iter().map(|t| t.world).collect();
-            let done = tiles.prepare(self, cam.zoom, &world, seen);
+            let did_visible = tiles.prepare(self, cam, view, seen);
             self.remade.as_mut().expect("just seen").tiles = Some(tiles);
-            return done;
+            return did_visible;
         }
         let mut more = true;
         for tile in self.tiles.iter_mut().filter(|t| t.tex.is_none()) {
@@ -1285,7 +1334,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 tile.tex = Some(backdrop_texture(self.creator, img, tile.world, self.filter)?);
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// [`Self::draw`], with `after` called right after each character is drawn, for the marks over his head.
@@ -1316,20 +1365,37 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
             hd.poll(self.creator, self.filter, 2, false);
         }
-        self.prepare_tiles(&scene.backdrop, cam, visible)?;
-        for (i, tile) in self.tiles.iter().enumerate() {
-            let r = tile.world;
-            let p0 = cam.to_screen(r.x, r.y);
-            let p1 = cam.to_screen(r.x + r.w, r.y + r.h);
-            let dst = FRect::new(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
-            if visible(&dst) {
-                let hd = self.hd.as_ref().filter(|_| hd_on).and_then(|hd| hd.tile(i));
-                let new = || self.remade.as_ref()?.tiles.as_ref()?.get(i, cam.zoom);
-                let old = || Some((tile.tex.as_ref()?, FRect::new(1., 1., r.w, r.h)));
-                let Some((tex, src)) = hd.or_else(new).or_else(old) else { continue };
-                canvas.copy(tex, Some(src), dst).map_err(|e| anyhow!("{e}"))?;
-                profile::copies(1);
+        let did_visible_tile = self.prepare_tiles(&scene.backdrop, cam, (vw, vh), visible)?;
+        if !hd_on && let Some(tiles) = self.remade.as_ref().and_then(|r| r.tiles.as_ref()) {
+            for (i, &r) in tiles.world(cam.zoom).iter().enumerate() {
+                let p0 = cam.to_screen(r.x, r.y);
+                let p1 = cam.to_screen(r.x + r.w, r.y + r.h);
+                let dst = FRect::new(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
+                if visible(&dst)
+                    && let Some((tex, src)) = tiles.get(i, cam.zoom)
+                {
+                    canvas.copy(tex, Some(src), dst).map_err(|e| anyhow!("{e}"))?;
+                    profile::copies(1);
+                }
             }
+        } else {
+            for (i, tile) in self.tiles.iter().enumerate() {
+                let r = tile.world;
+                let p0 = cam.to_screen(r.x, r.y);
+                let p1 = cam.to_screen(r.x + r.w, r.y + r.h);
+                let dst = FRect::new(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
+                if visible(&dst) {
+                    let hd = self.hd.as_ref().filter(|_| hd_on).and_then(|hd| hd.tile(i));
+                    let new = || self.remade.as_ref()?.tiles.as_ref()?.get(i, cam.zoom);
+                    let old = || Some((tile.tex.as_ref()?, FRect::new(1., 1., r.w, r.h)));
+                    let Some((tex, src)) = hd.or_else(new).or_else(old) else { continue };
+                    canvas.copy(tex, Some(src), dst).map_err(|e| anyhow!("{e}"))?;
+                    profile::copies(1);
+                }
+            }
+        }
+        if !did_visible_tile {
+            self.preupload_remade_facing(cam.zoom)?;
         }
         // Who waits off the map (reinforcements, carts to come) stays unseen: the original's view
         // never leaves the map, ours does ([`Camera::clamp`]) **[eng]**.

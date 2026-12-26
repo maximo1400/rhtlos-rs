@@ -7,6 +7,7 @@
 //! `art/remade/README.md` tells how the pictures were made. `$RH_REMADE_DIR` reads them from a folder instead.
 
 mod ahead;
+mod cache;
 mod calm;
 mod facing;
 mod ground;
@@ -188,21 +189,40 @@ impl Picture {
 
     fn half(&self) -> Self {
         let (w, h) = (self.w.div_ceil(2), self.h.div_ceil(2));
-        let at = |x: usize, y: usize| self.px[y.min(self.h - 1) * self.w + x.min(self.w - 1)];
-        let px = (0..w * h).map(|i| {
-            let (x, y) = (2 * (i % w), 2 * (i / w));
-            let p = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
-            std::array::from_fn(|c| p.iter().map(|p| p[c]).sum::<f32>() / 4.)
-        });
-        Self { w, h, px: px.collect() }
+        let mut px = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let r0 = (2 * y).min(self.h - 1) * self.w;
+            let r1 = (2 * y + 1).min(self.h - 1) * self.w;
+            let (row0, row1) = (&self.px[r0..r0 + self.w], &self.px[r1..r1 + self.w]);
+            let pairs = self.w / 2;
+            for x in 0..pairs {
+                let (a, b, c, d) = (row0[2 * x], row0[2 * x + 1], row1[2 * x], row1[2 * x + 1]);
+                px.push([
+                    (a[0] + b[0] + c[0] + d[0]) / 4.,
+                    (a[1] + b[1] + c[1] + d[1]) / 4.,
+                    (a[2] + b[2] + c[2] + d[2]) / 4.,
+                    (a[3] + b[3] + c[3] + d[3]) / 4.,
+                ]);
+            }
+            if pairs < w {
+                let (a, c) = (row0[self.w - 1], row1[self.w - 1]);
+                px.push([
+                    (a[0] + a[0] + c[0] + c[0]) / 4.,
+                    (a[1] + a[1] + c[1] + c[1]) / 4.,
+                    (a[2] + a[2] + c[2] + c[2]) / 4.,
+                    (a[3] + a[3] + c[3] + c[3]) / 4.,
+                ]);
+            }
+        }
+        Self { w, h, px }
     }
 
     fn image(&self) -> Image {
-        let straight = |p: &[f32; 4]| {
+        let mut out = vec![0u8; self.px.len() * 4];
+        for (dst, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(&self.px) {
             let k = 255. / p[3].max(1.);
-            [p[0] * k, p[1] * k, p[2] * k, p[3]].map(|v| v.round() as u8)
-        };
-        let mut out: Vec<u8> = self.px.iter().flat_map(straight).collect();
+            *dst = [(p[0] * k).round() as u8, (p[1] * k).round() as u8, (p[2] * k).round() as u8, p[3].round() as u8];
+        }
         super::bleed_transparent_rgb(&mut out, self.w as u32, self.h as u32);
         Image { w: self.w as u32, h: self.h as u32, rgba: out }
     }
@@ -302,7 +322,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let ground = self.load_ground(scene, dir.as_deref()).map_err(|e| eprintln!("warning: repainted ground: {e:#}")).ok().flatten();
             // At night the crowns have the colours of the ground picture, which holds them too.
             let (ground, mut tiles) = ground.unzip();
-            let night = tiles.as_ref().filter(|_| ground.as_ref().is_some_and(|g| g.night)).map(|t| t.full());
+            let night = tiles.as_ref().filter(|_| ground.as_ref().is_some_and(|g| g.night)).and_then(|t| t.full());
             let at = |o: &Object| {
                 let i = scene.sprites.iter().position(|s| s.group().frames.first().is_some_and(|f| f.bank_frame == o.frame));
                 i.and_then(|i| scene.sprite_placement_at(i, 0)).map_or((0, 0), |p| (p.x, p.y))
@@ -327,7 +347,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             });
             let objects = objects.collect();
             let old = ground.is_none();
-            tiles.get_or_insert_with(|| ground::Tiles::new(vec![calm::backdrop(&scene.backdrop)], self.tiles.len()));
+            tiles.get_or_insert_with(|| ground::Tiles::new_calm(calm::backdrop(&scene.backdrop)));
             Remade {
                 objects,
                 props: self.load_props(scene, ground.is_some(), dir.as_ref()),
@@ -357,6 +377,14 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         t.set_blend_mode(BlendMode::Blend);
         t.set_scale_mode(self.filter);
         Ok(t)
+    }
+
+    /// Pre-upload one ready town facing on an idle frame so panning does not stall.
+    pub(super) fn preupload_remade_facing(&self, zoom: f32) -> Result<()> {
+        if let Some(facings) = self.remade.as_ref().and_then(|r| r.ground.as_ref()).and_then(|g| g.facings.as_ref()) {
+            self.preupload_facing(facings, zoom)?;
+        }
+        Ok(())
     }
 
     /// Draw a placed frame's new picture. `false`: it has none.

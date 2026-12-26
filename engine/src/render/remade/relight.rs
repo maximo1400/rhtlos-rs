@@ -3,14 +3,14 @@
 //! painting gets the same change. Haze so takes contrast away and does not merely brighten. Where the original shows
 //! something else in this light, a lamp lit or a door open, the difference that is left is laid over the painting.
 
-use super::ahead::{for_all, spread_out, wide};
+use super::ahead::{spread_out, wide};
 use super::ground::Rgb;
 use crate::formats::backdrop::Image565;
 use crate::formats::rgb565_to_rgb888;
 use anyhow::{Result, ensure};
 
 /// Rows of the original done at once, and how many more on either side they depend on. Even.
-const BAND: usize = 128;
+pub(super) const BAND: usize = 128;
 const ROOM: usize = 24;
 /// Columns done at once, so that the work stays in the processor's cache, and how many on either side: enough for the same
 /// result as in one go. Even.
@@ -25,32 +25,34 @@ const GRAIN: f32 = 8.;
 /// Share of the original's marks that the day does not explain: from here on it shows something else, and wholly.
 const STRANGE: (f32, f32) = (0.4, 0.7);
 
+#[derive(Default)]
+struct BlurScratch {
+    across: Vec<f32>,
+    line: Vec<f32>,
+}
+
 /// Gaussian blur of a picture `w` wide; what is at its border goes on beyond.
 pub(super) fn blur(src: &[f32], w: usize, sigma: f32) -> Vec<f32> {
-    let n = (2.8 * sigma).ceil() as usize;
-    let mut kernel: Vec<f32> = (0..=n).map(|i| (-((i * i) as f32) / (2. * sigma * sigma)).exp()).collect();
-    let total = 2. * kernel.iter().sum::<f32>() - 1.;
-    kernel.iter_mut().for_each(|k| *k /= total);
-    kernel[0] /= 2.;
-    let h = src.len() / w;
-    let mut across = vec![0.; src.len()];
-    let mut line = vec![0.; w + 2 * n];
-    for (row, out) in src.chunks_exact(w).zip(across.chunks_exact_mut(w)) {
-        line[..n].fill(row[0]);
-        line[n..n + w].copy_from_slice(row);
-        line[n + w..].fill(row[w - 1]);
-        add_pairs(out, &kernel, |d| (&line[n - d..], &line[n + d..]));
-    }
-    let mut out = vec![0.; src.len()];
-    for (y, out) in out.chunks_exact_mut(w).enumerate() {
-        add_pairs(out, &kernel, |d| (&across[y.saturating_sub(d) * w..], &across[(y + d).min(h - 1) * w..]));
-    }
+    let mut scratch = BlurScratch::default();
+    let mut out = Vec::new();
+    wide(|| blur_wide(src, w, sigma, &mut scratch, &mut out));
     out
 }
 
-/// Add to `out` the two rows of `pair(d)` for each distance `d`, weighed by `kernel`: a few distances at once, one
-/// after the other.
-fn add_pairs<'a>(out: &mut [f32], kernel: &[f32], pair: impl Fn(usize) -> (&'a [f32], &'a [f32])) {
+#[inline(always)]
+fn convolve_row<const M: usize>(out: &mut [f32], kernel: &[f32; M], rows: [(&[f32], &[f32]); M]) {
+    let w = out.len();
+    for i in 0..w {
+        let mut sum = 0.0f32;
+        for d in 0..M {
+            sum += kernel[d] * (rows[d].0[i] + rows[d].1[i]);
+        }
+        out[i] = sum;
+    }
+}
+
+#[inline(always)]
+fn add_pairs_fallback<'a>(out: &mut [f32], kernel: &[f32], pair: impl Fn(usize) -> (&'a [f32], &'a [f32])) {
     #[inline(always)]
     fn some<'a, const N: usize>(out: &mut [f32], kernel: &[f32; N], pair: impl Fn(usize) -> (&'a [f32], &'a [f32])) {
         let w = out.len();
@@ -63,19 +65,66 @@ fn add_pairs<'a>(out: &mut [f32], kernel: &[f32], pair: impl Fn(usize) -> (&'a [
             *o = sum;
         }
     }
-    wide(|| {
-        let (twos, last) = kernel.as_chunks::<2>();
-        let (fours, two) = twos.as_chunks::<2>();
-        for (i, k) in fours.iter().enumerate() {
-            some(out, &[k[0][0], k[0][1], k[1][0], k[1][1]], |d| pair(4 * i + d));
-        }
-        for k in two {
-            some(out, k, |d| pair(4 * fours.len() + d));
-        }
-        for k in last {
-            some(out, &[*k], |_| pair(kernel.len() - 1));
-        }
-    });
+    out.fill(0.0);
+    let (twos, last) = kernel.as_chunks::<2>();
+    let (fours, two) = twos.as_chunks::<2>();
+    for (i, k) in fours.iter().enumerate() {
+        some(out, &[k[0][0], k[0][1], k[1][0], k[1][1]], |d| pair(4 * i + d));
+    }
+    for k in two {
+        some(out, k, |d| pair(4 * fours.len() + d));
+    }
+    for k in last {
+        some(out, &[*k], |_| pair(kernel.len() - 1));
+    }
+}
+
+/// Convolve one row in a single pass for kernels up to 8 pairs (all sigmas up to 2.5), keeping exact left-to-right sum order.
+#[inline(always)]
+fn convolve_pairs<'a>(out: &mut [f32], kernel: &[f32], pair: impl Fn(usize) -> (&'a [f32], &'a [f32])) {
+    macro_rules! dispatch {
+        ($m:literal) => {{
+            let k: &[f32; $m] = kernel.try_into().unwrap();
+            let w = out.len();
+            let rows: [(&[f32], &[f32]); $m] = std::array::from_fn(|d| { let (a, b) = pair(d); (&a[..w], &b[..w]) });
+            convolve_row(out, k, rows);
+        }};
+    }
+    match kernel.len() {
+        1 => dispatch!(1),
+        2 => dispatch!(2),
+        3 => dispatch!(3),
+        4 => dispatch!(4),
+        5 => dispatch!(5),
+        6 => dispatch!(6),
+        7 => dispatch!(7),
+        8 => dispatch!(8),
+        _ => add_pairs_fallback(out, kernel, pair),
+    }
+}
+
+#[inline(always)]
+fn blur_wide(src: &[f32], w: usize, sigma: f32, scratch: &mut BlurScratch, out: &mut Vec<f32>) {
+    let n = (2.8 * sigma).ceil() as usize;
+    let mut kernel: Vec<f32> = (0..=n).map(|i| (-((i * i) as f32) / (2. * sigma * sigma)).exp()).collect();
+    let total = 2. * kernel.iter().sum::<f32>() - 1.;
+    kernel.iter_mut().for_each(|k| *k /= total);
+    kernel[0] /= 2.;
+    let h = src.len() / w;
+    scratch.across.resize(src.len(), 0.);
+    scratch.line.resize(w + 2 * n, 0.);
+    let line = &mut scratch.line[..w + 2 * n];
+    for (row, across_row) in src.chunks_exact(w).zip(scratch.across.chunks_exact_mut(w)) {
+        line[..n].fill(row[0]);
+        line[n..n + w].copy_from_slice(row);
+        line[n + w..].fill(row[w - 1]);
+        convolve_pairs(across_row, &kernel, |d| (&line[n - d..], &line[n + d..]));
+    }
+    out.resize(src.len(), 0.);
+    let across = &scratch.across[..src.len()];
+    for (y, out_row) in out.chunks_exact_mut(w).enumerate() {
+        convolve_pairs(out_row, &kernel, |d| (&across[y.saturating_sub(d) * w..], &across[(y + d).min(h - 1) * w..]));
+    }
 }
 
 /// Row `y` of a picture `w` wide enlarged `K` times, an even number.
@@ -116,15 +165,22 @@ macro_rules! each {
     }};
 }
 
-/// Four pixels to one.
+/// Four pixels to one, computed from `f(i)` without materializing the full-size plane.
 #[inline(always)]
-fn halved(all: &[f32], w: usize) -> Vec<f32> {
-    let mut out = Vec::with_capacity(all.len() / 4);
-    for rows in all.chunks_exact(2 * w) {
-        let (up, down) = rows.split_at(w);
-        out.extend(up.as_chunks::<2>().0.iter().zip(down.as_chunks::<2>().0).map(|(a, b)| (a[0] + a[1] + b[0] + b[1]) / 4.));
+fn halved_by(w: usize, h: usize, out: &mut Vec<f32>, mut f: impl FnMut(usize) -> f32) {
+    let hw = w / 2;
+    let hh = h / 2;
+    out.clear();
+    out.reserve(hw * hh);
+    for y in 0..hh {
+        let r0 = 2 * y * w;
+        let r1 = r0 + w;
+        for x in 0..hw {
+            let i0 = r0 + 2 * x;
+            let i1 = r1 + 2 * x;
+            out.push((f(i0) + f(i0 + 1) + f(i1) + f(i1 + 1)) / 4.);
+        }
     }
-    out
 }
 
 #[inline(always)]
@@ -154,28 +210,54 @@ struct Change {
 /// Red, green and blue apart.
 type Planes = [Vec<f32>; 3];
 
-impl Change {
-    fn new(day: &Planes, other: &Planes, w: usize) -> Self {
-        wide(|| Self::find(day, other, w))
-    }
+/// Scratch buffers reused across spans of a band to avoid repeated heap allocations.
+#[derive(Default)]
+struct ApplyScratch {
+    col: [Vec<f32>; 3],
+    bright: Vec<f32>,
+    tint: Vec<f32>,
+    gain: Vec<f32>,
+    lift: Vec<f32>,
+    rest: Vec<f32>,
+}
 
+impl Change {
     #[inline(always)]
-    fn find(day: &Planes, other: &Planes, w: usize) -> Self {
-        let mean = |all: &[f32]| blur(&halved(all, w), w / 2, REACH);
-        let old: Planes = std::array::from_fn(|c| mean(&day[c]));
-        let new: Planes = std::array::from_fn(|c| mean(&other[c]));
+    fn find(day: &Planes, other: &Planes, w: usize, blur_scratch: &mut BlurScratch, half_tmp: &mut Vec<f32>) -> Self {
+        let h = day[0].len() / w;
+        let hw = w / 2;
+        let mut mean_by = |blur_scratch: &mut BlurScratch, f: &mut dyn FnMut(usize) -> f32| {
+            halved_by(w, h, half_tmp, f);
+            let mut out = Vec::new();
+            blur_wide(half_tmp, hw, REACH, blur_scratch, &mut out);
+            out
+        };
+        let old: Planes = std::array::from_fn(|c| {
+            let src = &day[c];
+            mean_by(blur_scratch, &mut |i| src[i])
+        });
+        let new: Planes = std::array::from_fn(|c| {
+            let src = &other[c];
+            mean_by(blur_scratch, &mut |i| src[i])
+        });
         let bright = each!(r in day[0], g in day[1], b in day[2] => light([r, g, b]));
-        let squares = mean(&each!(b in bright => b * b));
+        let squares = mean_by(blur_scratch, &mut |i| bright[i] * bright[i]);
         let (was, is) = (each!(r in old[0], g in old[1], b in old[2] => light([r, g, b])), each!(r in new[0], g in new[1], b in new[2] => light([r, g, b])));
         let gain: Planes = std::array::from_fn(|c| {
-            let both = mean(&each!(b in bright, o in other[c] => b * o));
+            let oc = &other[c];
+            let both = mean_by(blur_scratch, &mut |i| bright[i] * oc[i]);
             each!(both in both, was in was, new in new[c], squares in squares => {
                 ((both - was * new + FLAT * ((new + 6.) / (was + 6.)).min(1.)) / (squares - was * was + FLAT)).clamp(0., 3.)
             })
         });
         // Of all three colours together.
-        let own = mean(&each!(r in day[0], g in day[1], b in day[2] => dot(grey([r, g, b]), grey([r, g, b]))));
-        let both = mean(&each!(r in day[0], g in day[1], b in day[2], s in other[0], h in other[1], c in other[2] => dot(grey([r, g, b]), grey([s, h, c]))));
+        let own = mean_by(blur_scratch, &mut |i| {
+            let g = grey([day[0][i], day[1][i], day[2][i]]);
+            dot(g, g)
+        });
+        let both = mean_by(blur_scratch, &mut |i| {
+            dot(grey([day[0][i], day[1][i], day[2][i]]), grey([other[0][i], other[1][i], other[2][i]]))
+        });
         let apart = each!(r in old[0], g in old[1], b in old[2], s in new[0], h in new[1], c in new[2] => dot(grey([r, g, b]), grey([s, h, c])));
         let alone = each!(r in old[0], g in old[1], b in old[2] => dot(grey([r, g, b]), grey([r, g, b])));
         let tint = each!(both in both, apart in apart, is in is, was in was, own in own, alone in alone => {
@@ -184,74 +266,124 @@ impl Change {
         let lift: Planes = std::array::from_fn(|c| {
             each!(new in new[c], gain in gain[c], was in was, tint in tint, old in old[c] => new - gain * was - tint * (old - was))
         });
-        let soft = |v: Vec<f32>| blur(&v, w / 2, REACH);
-        let (gain, tint, lift) = (gain.map(soft), soft(tint), lift.map(soft));
-        let mut rows: Planes = Default::default();
-        let left: Planes = std::array::from_fn(|c| {
-            let mut rest = Vec::with_capacity(bright.len());
-            for (y, bright) in bright.chunks_exact(w).enumerate() {
-                rows.iter_mut().zip([&gain[c], &tint, &lift[c]]).for_each(|(row, from)| stretch::<2>(from, w / 2, y, row));
-                let (day, other) = (&day[c][y * w..][..w], &other[c][y * w..][..w]);
-                let (gain, tint, lift) = (&rows[0][..w], &rows[1][..w], &rows[2][..w]);
-                rest.extend((0..w).map(|x| {
-                    let made = gain[x] * bright[x] + tint[x] * (day[x] - bright[x]) + lift[x];
-                    other[x] - made.clamp(0., 255.)
+        let mut soft_half = |v: Vec<f32>| {
+            let mut out = Vec::new();
+            blur_wide(&v, hw, REACH, blur_scratch, &mut out);
+            out
+        };
+        let gain = gain.map(&mut soft_half);
+        let tint = soft_half(tint);
+        let lift = lift.map(&mut soft_half);
+
+        let mut left: Planes = std::array::from_fn(|_| Vec::with_capacity(bright.len()));
+        let mut tint_row = Vec::new();
+        let mut gain_row = Vec::new();
+        let mut lift_row = Vec::new();
+        for (y, bright_row) in bright.chunks_exact(w).enumerate() {
+            stretch::<2>(&tint, hw, y, &mut tint_row);
+            let tint_s = &tint_row[..w];
+            for c in 0..3 {
+                stretch::<2>(&gain[c], hw, y, &mut gain_row);
+                stretch::<2>(&lift[c], hw, y, &mut lift_row);
+                let (day_s, other_s) = (&day[c][y * w..][..w], &other[c][y * w..][..w]);
+                let (gain_s, lift_s) = (&gain_row[..w], &lift_row[..w]);
+                left[c].extend((0..w).map(|x| {
+                    let made = gain_s[x] * bright_row[x] + tint_s[x] * (day_s[x] - bright_row[x]) + lift_s[x];
+                    other_s[x] - made.clamp(0., 255.)
                 }));
             }
-            rest
-        });
+        }
         // Where most of the marks are others than by day (the gate that is broken in one light alone), all of them
         // are the original's.
-        let marks = mean(&each!(r in other[0], g in other[1], b in other[2] => dot([r, g, b], [r, g, b])));
-        let missed = mean(&each!(r in left[0], g in left[1], b in left[2] => dot([r, g, b], [r, g, b])));
+        let marks = mean_by(blur_scratch, &mut |i| dot([other[0][i], other[1][i], other[2][i]], [other[0][i], other[1][i], other[2][i]]));
+        let missed = mean_by(blur_scratch, &mut |i| dot([left[0][i], left[1][i], left[2][i]], [left[0][i], left[1][i], left[2][i]]));
         let strange = each!(missed in missed, marks in marks, r in new[0], g in new[1], b in new[2] => {
             let all = marks - (r * r + g * g + b * b);
             ((missed / (all + FLAT) - STRANGE.0) / (STRANGE.1 - STRANGE.0)).clamp(0., 1.)
         });
-        let soft: Planes = std::array::from_fn(|c| blur(&left[c], w, 0.8));
-        let most = each!(r in soft[0], g in soft[1], b in soft[2] => r.abs().max(g.abs()).max(b.abs()));
-        let share = each!(most in most => ((most - GRAIN) / most.max(0.001) * 1.5).clamp(0., 1.));
-        let mut strangeness = Vec::with_capacity(share.len());
-        let mut row = Vec::new();
-        for y in 0..share.len() / w {
-            stretch::<2>(&strange, w / 2, y, &mut row);
-            strangeness.extend_from_slice(&row);
+        let soft: Planes = std::array::from_fn(|c| {
+            let mut out = Vec::new();
+            blur_wide(&left[c], w, 0.8, blur_scratch, &mut out);
+            out
+        });
+        let mut rest: Planes = std::array::from_fn(|_| vec![0.; bright.len()]);
+        let mut str_row = Vec::new();
+        for y in 0..h {
+            stretch::<2>(&strange, hw, y, &mut str_row);
+            let off = y * w;
+            let (s0, s1, s2) = (&soft[0][off..off + w], &soft[1][off..off + w], &soft[2][off..off + w]);
+            let (l0, l1, l2) = (&left[0][off..off + w], &left[1][off..off + w], &left[2][off..off + w]);
+            let [r0, r1, r2] = &mut rest;
+            let (r0, r1, r2) = (&mut r0[off..off + w], &mut r1[off..off + w], &mut r2[off..off + w]);
+            let k_s = &str_row[..w];
+            for x in 0..w {
+                let most = s0[x].abs().max(s1[x].abs()).max(s2[x].abs());
+                let share = ((most - GRAIN) / most.max(0.001) * 1.5).clamp(0., 1.);
+                let k = k_s[x];
+                let one_minus_k = 1. - k;
+                r0[x] = share * s0[x] * one_minus_k + l0[x] * k;
+                r1[x] = share * s1[x] * one_minus_k + l1[x] * k;
+                r2[x] = share * s2[x] * one_minus_k + l2[x] * k;
+            }
         }
-        let rest = std::array::from_fn(|c| each!(share in share, soft in soft[c], k in strangeness, left in left[c] => share * soft * (1. - k) + left * k));
         Self { gain, tint, lift, rest }
     }
 
-    /// Change part of row `y`, at four times the size of these, which are `w` wide there, from `x`.
+    /// Apply this span to `band_px` (`full_w` wide) for rows `first..` in the column slice `dst_x0..dst_x1`.
     #[inline(always)]
-    fn apply(&self, row: &mut [[u8; 4]], (x, y): (usize, usize), w: usize, room: &mut [Vec<f32>; 4]) {
-        let colours: Planes = std::array::from_fn(|c| row.iter().map(|p| p[c].into()).collect());
-        let bright = each!(r in colours[0], g in colours[1], b in colours[2] => light([r, g, b]));
-        let [tint, gain, lift, rest] = room;
-        stretch::<4>(&self.tint, w / 4, y, tint);
-        for c in 0..3 {
-            stretch::<4>(&self.gain[c], w / 4, y, gain);
-            stretch::<4>(&self.lift[c], w / 4, y, lift);
-            stretch::<2>(&self.rest[c], w / 2, y, rest);
-            let new = each!(p in colours[c], bright in bright, gain in gain[x..], tint in tint[x..], lift in lift[x..], rest in rest[x..] => {
-                gain * bright + tint * (p - bright) + lift + rest + 0.5
-            });
-            row.iter_mut().zip(new).for_each(|(p, v)| p[c] = v as u8);
+    fn apply_span(&self, band_px: &mut [[u8; 4]], full_w: usize, dst_x0: usize, dst_x1: usize, (x, first): (usize, usize), span_w2: usize, s: &mut ApplyScratch) {
+        let len = dst_x1 - dst_x0;
+        s.col.iter_mut().for_each(|v| v.resize(len, 0.));
+        s.bright.resize(len, 0.);
+        let [col0, col1, col2] = &mut s.col;
+        let bright = &mut s.bright[..len];
+        for (y, full_row) in (first..).zip(band_px.chunks_exact_mut(full_w)) {
+            let row = &mut full_row[dst_x0..dst_x1];
+            for (i, p) in row.iter().enumerate() {
+                let (r, g, b) = (f32::from(p[0]), f32::from(p[1]), f32::from(p[2]));
+                col0[i] = r;
+                col1[i] = g;
+                col2[i] = b;
+                bright[i] = (r + g + b) / 3.;
+            }
+            stretch::<4>(&self.tint, span_w2 / 4, y, &mut s.tint);
+            let tint = &s.tint[x..x + len];
+            for c in 0..3 {
+                stretch::<4>(&self.gain[c], span_w2 / 4, y, &mut s.gain);
+                stretch::<4>(&self.lift[c], span_w2 / 4, y, &mut s.lift);
+                stretch::<2>(&self.rest[c], span_w2 / 2, y, &mut s.rest);
+                let col: &[f32] = match c {
+                    0 => &col0[..len],
+                    1 => &col1[..len],
+                    _ => &col2[..len],
+                };
+                let (gain, lift, rest) = (&s.gain[x..x + len], &s.lift[x..x + len], &s.rest[x..x + len]);
+                for i in 0..len {
+                    let b = bright[i];
+                    row[i][c] = (gain[i] * b + tint[i] * (col[i] - b) + lift[i] + rest[i] + 0.5) as u8;
+                }
+            }
         }
     }
 }
 
-/// What a piece of the map becomes in another light.
-struct Part {
-    change: Change,
-    /// How far into it the piece begins, and how wide it is with what is around, at twice the original's size.
-    from: usize,
-    width: usize,
-}
-
-/// How a whole map changes: by bands, and pieces of these.
-pub(super) struct Relight {
-    size: (usize, usize),
-    parts: Vec<Part>,
+/// Unpack a rectangular slice of an RGB565 image into three float planes in one pass.
+fn unpack_planes(im: &Image565, rows: std::ops::Range<usize>, left: usize, right: usize, out: &mut Planes) {
+    let w = im.width as usize;
+    let n = rows.len() * (right - left);
+    out.iter_mut().for_each(|v| {
+        v.clear();
+        v.reserve(n);
+    });
+    let [r_out, g_out, b_out] = out;
+    for y in rows {
+        for &p in &im.pixels[y * w + left..y * w + right] {
+            let [r, g, b] = rgb565_to_rgb888(p);
+            r_out.push(f32::from(r));
+            g_out.push(f32::from(g));
+            b_out.push(f32::from(b));
+        }
+    }
 }
 
 /// The first row that is looked at for a band.
@@ -259,49 +391,54 @@ fn top(band: usize) -> usize {
     (band * BAND).saturating_sub(ROOM)
 }
 
-impl Relight {
-    /// From `day` to `other`.
-    pub(super) fn new(day: &Image565, other: &Image565) -> Result<Self> {
-        let (w, h) = (day.width as usize, day.height as usize);
-        ensure!((day.width, day.height) == (other.width, other.height), "two sizes of one map");
-        ensure!(w % 2 == 0 && h % 2 == 0, "{w}x{h}");
-        let spans = w.div_ceil(SPAN);
-        let mut parts = spread_out(h.div_ceil(BAND) * spans, |i| {
-            let (n, from) = (i / spans, i % spans * SPAN);
-            let (left, right) = (from.saturating_sub(SIDE), (from + SPAN + SIDE).min(w));
-            let rows = top(n)..((n + 1) * BAND + ROOM).min(h);
-            let part = |im: &Image565| -> Planes {
-                std::array::from_fn(|c| rows.clone().flat_map(|y| &im.pixels[y * w + left..y * w + right]).map(|&p| rgb565_to_rgb888(p)[c].into()).collect())
-            };
-            let change = Change::new(&part(day), &part(other), right - left);
-            Some((i, Part { change, from: 2 * (from - left), width: 2 * (right - left) }))
+/// Relight one band (`band * 2 * BAND ..`) of `painted` (`2 * day.width` wide) in place, span by span, so only one
+/// span's working tables live in memory at a time.
+pub(super) fn relight_band(day: &Image565, other: &Image565, band: usize, painted: &mut [[u8; 4]]) -> Result<()> {
+    let (w, h) = (day.width as usize, day.height as usize);
+    ensure!((day.width, day.height) == (other.width, other.height), "two sizes of one map");
+    ensure!(w % 2 == 0 && h % 2 == 0, "{w}x{h}");
+    let full_w = 2 * w;
+    ensure!(painted.len() % full_w == 0, "band rows");
+    let rows = top(band)..((band + 1) * BAND + ROOM).min(h);
+    let first = 2 * (band * BAND - top(band));
+    let spans = w.div_ceil(SPAN);
+    let mut day_planes: Planes = Default::default();
+    let mut other_planes: Planes = Default::default();
+    let mut blur_scratch = BlurScratch::default();
+    let mut half_tmp = Vec::new();
+    let mut apply_scratch = ApplyScratch::default();
+    for s in 0..spans {
+        let from = s * SPAN;
+        let (left, right) = (from.saturating_sub(SIDE), (from + SPAN + SIDE).min(w));
+        unpack_planes(day, rows.clone(), left, right, &mut day_planes);
+        unpack_planes(other, rows.clone(), left, right, &mut other_planes);
+        let sw = right - left;
+        let dst_x0 = 2 * from;
+        let dst_x1 = (2 * (from + SPAN)).min(full_w);
+        let x_off = 2 * (from - left);
+        wide(|| {
+            let change = Change::find(&day_planes, &other_planes, sw, &mut blur_scratch, &mut half_tmp);
+            change.apply_span(painted, full_w, dst_x0, dst_x1, (x_off, first), 2 * sw, &mut apply_scratch);
         });
-        parts.sort_unstable_by_key(|p| p.0);
-        Ok(Self { size: (w, h), parts: parts.into_iter().map(|p| p.1).collect() })
     }
+    Ok(())
+}
 
-    /// `painted`, the day at twice its size, in the other light.
-    pub(super) fn apply(&self, mut painted: Rgb) -> Result<Rgb> {
-        let (w, h) = (2 * self.size.0, 2 * self.size.1);
-        ensure!((painted.w, painted.h) == (w, h), "painted at {}x{}", painted.w, painted.h);
-        // Small enough that no thread is left with a long one at the end.
-        const ROWS: usize = 32;
-        let bands = painted.px.chunks_mut(2 * BAND * w).zip(self.parts.chunks(self.size.0.div_ceil(SPAN))).enumerate();
-        let bits = bands.flat_map(|(n, (out, parts))| {
-            let first = 2 * (n * BAND - top(n));
-            out.chunks_mut(ROWS * w).enumerate().map(move |(i, out)| (out, parts, first + i * ROWS))
-        });
-        for_all(bits.collect(), |(out, parts, first)| {
-            let mut room = Default::default();
-            for (i, part) in parts.iter().enumerate() {
-                for (y, row) in (first..).zip(out.chunks_exact_mut(w)) {
-                    let row = &mut row[2 * i * SPAN..(2 * (i + 1) * SPAN).min(w)];
-                    wide(|| part.change.apply(row, (part.from, y), part.width, &mut room));
-                }
-            }
-        });
-        Ok(painted)
+/// Relight a whole `painted` picture in bands side by side.
+pub(super) fn relight_all(day: &Image565, other: &Image565, mut painted: Rgb) -> Result<Rgb> {
+    let (w, h) = (2 * day.width as usize, 2 * day.height as usize);
+    ensure!((painted.w, painted.h) == (w, h), "painted at {}x{}", painted.w, painted.h);
+    let mut chunks: Vec<_> = painted.px.chunks_mut(2 * BAND * w).enumerate().map(std::sync::Mutex::new).collect();
+    let errs: Vec<anyhow::Error> = spread_out(chunks.len(), |i| {
+        let mut guard = super::ahead::lock(&chunks[i]);
+        let (band, px) = &mut *guard;
+        relight_band(day, other, *band, px).err()
+    });
+    if let Some(err) = errs.into_iter().next() {
+        return Err(err);
     }
+    let _ = &mut chunks;
+    Ok(painted)
 }
 
 #[cfg(test)]
@@ -323,7 +460,7 @@ mod tests {
         };
         let day = image(&wall);
         let painted = || Rgb { w: 2 * w, h: 2 * h, px: (0..4 * w * h).map(|i| { let v = wall(i / (2 * w) / 2 * w + i % (2 * w) / 2); [v, v, v, 255] }).collect() };
-        let relit = |light: &Image565| Relight::new(&day, light).unwrap().apply(painted()).unwrap();
+        let relit = |light: &Image565| relight_all(&day, light, painted()).unwrap();
         let fog = relit(&image(&|i| 100 + wall(i) / 4));
         let night = relit(&image(&|i| if lamp(i) { 250 } else { wall(i) / 4 }));
         for (i, p) in fog.px.iter().enumerate() {
@@ -332,5 +469,47 @@ mod tests {
         }
         assert!(night.px[128 * 2 * w + 88][0] > 200);
         assert!(night.px[20 * 2 * w + 20][0] < 40);
+    }
+
+    /// Single-pass `blur` matches a plain reference convolution to the last bit.
+    #[test]
+    fn blur_is_bit_exact() {
+        let (w, h) = (37, 29);
+        let src: Vec<f32> = (0..w * h).map(|i| ((i * 73 + 19) % 256) as f32 * 0.75).collect();
+        for sigma in [0.5, 0.7, 0.8, 1.2, 1.25, 1.5, 2.5, 3.5] {
+            let got = blur(&src, w, sigma);
+            let n = (2.8 * sigma).ceil() as usize;
+            let mut k: Vec<f32> = (0..=n).map(|i| (-((i * i) as f32) / (2. * sigma * sigma)).exp()).collect();
+            let total = 2. * k.iter().sum::<f32>() - 1.;
+            k.iter_mut().for_each(|v| *v /= total);
+            k[0] /= 2.;
+            let mut across = vec![0.0f32; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let mut s = 0.0f32;
+                    for d in 0..=n {
+                        let a = src[y * w + x.saturating_sub(d)];
+                        let b = src[y * w + (x + d).min(w - 1)];
+                        s += k[d] * (a + b);
+                    }
+                    across[y * w + x] = s;
+                }
+            }
+            let mut want = vec![0.0f32; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let mut s = 0.0f32;
+                    for d in 0..=n {
+                        let a = across[y.saturating_sub(d) * w + x];
+                        let b = across[(y + d).min(h - 1) * w + x];
+                        s += k[d] * (a + b);
+                    }
+                    want[y * w + x] = s;
+                }
+            }
+            for i in 0..w * h {
+                assert_eq!(got[i].to_bits(), want[i].to_bits(), "sigma={sigma} i={i}: {} vs {}", got[i], want[i]);
+            }
+        }
     }
 }
