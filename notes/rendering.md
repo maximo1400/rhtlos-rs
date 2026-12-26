@@ -664,7 +664,8 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   lives 2.4 s, rapids (to 52 px/s, about the original's foam) 0.6 s in a second set. Then the still ground, clear where water shows.
   The time is the scene tick's. With all of Sherwood's stream in
   view a frame costs about 0.1–0.15 ms more (`--bench`, zoom 1), half of that at zoom 2; the map loads about 15 MB of textures more.
-- **Painted towns** (`TOWNS` in `render/remade/ground.rs`; Derby, 1920×2752: Str02 by day, H03 in fog, S04 at night; York, 3136×2318: S05, Str03, H10; Lincoln, 2944×2176: H01, Str01, H05; Leicester, 3136×1984: H04 by day, S02 at night, never in fog). One picture by day.
+- **Painted towns** (`TOWNS` in `render/remade/ground.rs`; Derby, 1920×2752: Str02 by day, H03 in fog, S04 at night; York, 3136×2318: S05, Str03, H10; Lincoln, 2944×2176: H01, Str01, H05; Leicester, 3136×1984: H04 by day, S02 at night, never in fog; Nottingham, 2304×3520: S01 and H12 by day, H09 in fog, H02 at night, H07 `Custom1`). One picture by day.
+    `Custom1` is the day with a stall, banners and targets in the castle [data]: two small pictures laid over it (`THINGS`).
   - *Fog and night* (`render/remade/relight.rs`): from the two original backdrops, over about 3 px around each spot, how the light, its contrast and the
     strength of colour change; the painting gets the same (`gain`, `tint`, `lift`, on a grid of half the original's size). A plain ratio left
     the walls in fog as harsh as by day. What the fit does not explain (lamps, lit doors) is added on top; where the original shows something else altogether
@@ -674,27 +675,29 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
     original's light over a few pixels, with its harshest edges held back. The big ones (walls, the rooms behind
     them, water) are made in the background from the load on, the rest when first drawn. With shadow or checker in it, a frame stays the original's.
     By night, dark walls and planks come that close to the old ground by chance, and the lit room behind showed through. So
-    walls (`Patch…`) count as old ground only where they are exactly that, and drawbridges and winches too, but where every
-    frame has a pixel [data: Leicester's west bridge has a piece of moat with it] (`exact`).
+    walls (`Patch…`, and what has a single frame, as Nottingham's `chateau` and `prison02`) count as old ground only where they are exactly that, and drawbridges and winches too, but where every
+    frame of several has a pixel [data: Leicester's west bridge has a piece of moat with it] (`exact`).
   - *Water* (York's 17 `flotte`, 8 frames each; Lincoln's stream, 15 `Riviere` of 6; Leicester's, 4 of 9 or 10, and 21 rising bubbles, `bulles`): the painting, plus how the frame differs from the mean of its animation (rings, ripples, the ice's edge), plus
     how that mean differs from the old backdrop where it does so clearly [data: the floes of the castle's moat are in the sprites alone]. Taken from
     the backdrop directly, the sprites' 16-bit grain and the seams between them would show on the painting.
     Leicester's `riviere_b3` is the turning mill wheel [data] and is drawn as a wall is (`WHEEL`).
     *Smoke* (`fumee`, 9 frames, whole squares of old ground with the smoke over it [data]) veils the painting: over a few pixels, how much of the old
     backdrop's contrast the frame lets through, and the light it adds. The HD pack's frames of it are dotted.
-  - Cost: Derby 9.7 MB in the program and about 105 MB of textures, York 16.7 and about 145, Lincoln 16.0 and about 125, Leicester 15.0 and about 120, and up to 60 more once all its water was seen.
+  - Cost: Derby 9.7 MB in the program and about 105 MB of textures, York 16.7 and about 145, Lincoln 16.0 and about 125, Leicester 16.2 and about 120, Nottingham 21.4 and about 160, and up to 60 more once all its water was seen.
     Frame times as with the old backdrop.
 - **Loading** (`render/remade/ahead.rs`: half the cores, 2 to 8 threads). The ground JPEGs have a restart marker after every 32 rows
   of blocks (256 px), so bands of them are decoded side by side; without markers they load too, just slower. The light by night is
-  worked out in planes with its sums in a fixed order: the pictures do not depend on the number of threads. `Ahead` makes big
+  worked out meanwhile, piece by piece, in planes with its sums in a fixed order: the pictures do not depend on the number of threads. `Ahead` makes big
   sprites and unpacks props in the background, largest first; whoever needs one earlier waits for that one alone. Backdrop tiles
   become textures when first seen, and one more each frame. Of a sprite only what shows beside the painting is worked out.
   The whole program from start to first frames, before and after these changes, medians of 7 on a very busy computer: Leicester 2.3 and
   1.1 s by day, 2.1 and 1.5 s at night; Derby at night 1.8 and 1.35 s; Nottingham, not painted, 1.4 and 0.9 s; Tac02 1.8 and 0.95 s.
+  On a quieter one Nottingham, painted, takes 0.85 s by day, 1.25 at night and in fog; Leicester 0.85 and 1.1 s.
   What is left is mostly the light by night and in fog.
   People made from scratch need nothing of the kind: a frame of Robin is read and made in 1 ms (1.2 at most).
-- **Other towns** keep the original's backdrop (or its HD pack). New leaves for their trees were tried twice (branches `remake-town-trees`,
-  `remake-town-trees-2`): sharp close by, but harsher than the original beside its walls.
+- **Leaves** over the original's backdrops of the towns were tried twice before these were painted (branches `remake-town-trees`,
+  `remake-town-trees-2`): sharp close by, but harsher than the original beside its walls. Their fine detail alone now replaces the painter's large, star-shaped leaves
+  in Leicester and Nottingham (`tools/art/town_leaves.py`).
 - **Interface**: `TextSystem::set_remade` swaps the 11 bitmap fonts for `text/lettering.rs`: outlines (New Rocker, Pirata
   One) filled 4 × 4 finer, in the original's line height, capital height, average width and row colours. Tails and accents
   that leave the line are pressed together; the centring height is that of the new capitals, so labels sit in the middle of

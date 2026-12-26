@@ -12,6 +12,10 @@ use anyhow::{Result, ensure};
 /// Rows of the original done at once, and how many more on either side they depend on. Even.
 const BAND: usize = 128;
 const ROOM: usize = 24;
+/// Columns done at once, so that the work stays in the processor's cache, and how many on either side: enough for the same
+/// result as in one go. Even.
+const SPAN: usize = 384;
+const SIDE: usize = 40;
 /// How far a spot reaches, in pixels of half the original's size.
 const REACH: f32 = 1.5;
 /// Contrast, squared, below which the original tells little: marks then get no stronger, and weaker if it is darker.
@@ -217,10 +221,9 @@ impl Change {
         Self { gain, tint, lift, rest }
     }
 
-    /// Change row `y`, at four times the size of these.
+    /// Change part of row `y`, at four times the size of these, which are `w` wide there, from `x`.
     #[inline(always)]
-    fn apply(&self, row: &mut [[u8; 4]], y: usize, room: &mut [Vec<f32>; 4]) {
-        let w = row.len();
+    fn apply(&self, row: &mut [[u8; 4]], (x, y): (usize, usize), w: usize, room: &mut [Vec<f32>; 4]) {
         let colours: Planes = std::array::from_fn(|c| row.iter().map(|p| p[c].into()).collect());
         let bright = each!(r in colours[0], g in colours[1], b in colours[2] => light([r, g, b]));
         let [tint, gain, lift, rest] = room;
@@ -229,7 +232,7 @@ impl Change {
             stretch::<4>(&self.gain[c], w / 4, y, gain);
             stretch::<4>(&self.lift[c], w / 4, y, lift);
             stretch::<2>(&self.rest[c], w / 2, y, rest);
-            let new = each!(p in colours[c], bright in bright, gain in gain, tint in tint, lift in lift, rest in rest => {
+            let new = each!(p in colours[c], bright in bright, gain in gain[x..], tint in tint[x..], lift in lift[x..], rest in rest[x..] => {
                 gain * bright + tint * (p - bright) + lift + rest + 0.5
             });
             row.iter_mut().zip(new).for_each(|(p, v)| p[c] = v as u8);
@@ -237,32 +240,68 @@ impl Change {
     }
 }
 
-/// `painted` over `day` at twice its size, in the light of `other`.
-pub(super) fn relit(mut painted: Rgb, day: &Image565, other: &Image565) -> Result<Rgb> {
-    let (w, h) = (day.width as usize, day.height as usize);
-    ensure!((day.width, day.height) == (other.width, other.height), "two sizes of one map");
-    ensure!(w % 2 == 0 && h % 2 == 0, "{w}x{h}");
-    ensure!((painted.w, painted.h) == (2 * w, 2 * h), "painted at {}x{}", painted.w, painted.h);
-    let top = |n: usize| (n * BAND).saturating_sub(ROOM);
-    let mut changes = spread_out(h.div_ceil(BAND), |n| {
-        let rows = top(n) * w..((n + 1) * BAND + ROOM).min(h) * w;
-        let part = |im: &Image565| -> Planes { std::array::from_fn(|c| im.pixels[rows.clone()].iter().map(|&p| rgb565_to_rgb888(p)[c].into()).collect()) };
-        Some((n, Change::new(&part(day), &part(other), w)))
-    });
-    changes.sort_unstable_by_key(|c| c.0);
-    // In parts small enough that no thread is left with a long one at the end.
-    const ROWS: usize = 32;
-    let parts = painted.px.chunks_mut(2 * BAND * 2 * w).zip(&changes).flat_map(|(out, (n, change))| {
-        let first = 2 * (n * BAND - top(*n));
-        out.chunks_mut(ROWS * 2 * w).enumerate().map(move |(i, out)| (out, change, first + i * ROWS))
-    });
-    for_all(parts.collect(), |(out, change, first)| {
-        let mut room = Default::default();
-        for (y, row) in (first..).zip(out.chunks_exact_mut(2 * w)) {
-            wide(|| change.apply(row, y, &mut room));
-        }
-    });
-    Ok(painted)
+/// What a piece of the map becomes in another light.
+struct Part {
+    change: Change,
+    /// How far into it the piece begins, and how wide it is with what is around, at twice the original's size.
+    from: usize,
+    width: usize,
+}
+
+/// How a whole map changes: by bands, and pieces of these.
+pub(super) struct Relight {
+    size: (usize, usize),
+    parts: Vec<Part>,
+}
+
+/// The first row that is looked at for a band.
+fn top(band: usize) -> usize {
+    (band * BAND).saturating_sub(ROOM)
+}
+
+impl Relight {
+    /// From `day` to `other`.
+    pub(super) fn new(day: &Image565, other: &Image565) -> Result<Self> {
+        let (w, h) = (day.width as usize, day.height as usize);
+        ensure!((day.width, day.height) == (other.width, other.height), "two sizes of one map");
+        ensure!(w % 2 == 0 && h % 2 == 0, "{w}x{h}");
+        let spans = w.div_ceil(SPAN);
+        let mut parts = spread_out(h.div_ceil(BAND) * spans, |i| {
+            let (n, from) = (i / spans, i % spans * SPAN);
+            let (left, right) = (from.saturating_sub(SIDE), (from + SPAN + SIDE).min(w));
+            let rows = top(n)..((n + 1) * BAND + ROOM).min(h);
+            let part = |im: &Image565| -> Planes {
+                std::array::from_fn(|c| rows.clone().flat_map(|y| &im.pixels[y * w + left..y * w + right]).map(|&p| rgb565_to_rgb888(p)[c].into()).collect())
+            };
+            let change = Change::new(&part(day), &part(other), right - left);
+            Some((i, Part { change, from: 2 * (from - left), width: 2 * (right - left) }))
+        });
+        parts.sort_unstable_by_key(|p| p.0);
+        Ok(Self { size: (w, h), parts: parts.into_iter().map(|p| p.1).collect() })
+    }
+
+    /// `painted`, the day at twice its size, in the other light.
+    pub(super) fn apply(&self, mut painted: Rgb) -> Result<Rgb> {
+        let (w, h) = (2 * self.size.0, 2 * self.size.1);
+        ensure!((painted.w, painted.h) == (w, h), "painted at {}x{}", painted.w, painted.h);
+        // Small enough that no thread is left with a long one at the end.
+        const ROWS: usize = 32;
+        let bands = painted.px.chunks_mut(2 * BAND * w).zip(self.parts.chunks(self.size.0.div_ceil(SPAN))).enumerate();
+        let bits = bands.flat_map(|(n, (out, parts))| {
+            let first = 2 * (n * BAND - top(n));
+            out.chunks_mut(ROWS * w).enumerate().map(move |(i, out)| (out, parts, first + i * ROWS))
+        });
+        for_all(bits.collect(), |(out, parts, first)| {
+            let mut room = Default::default();
+            for (i, part) in parts.iter().enumerate() {
+                for (y, row) in (first..).zip(out.chunks_exact_mut(w)) {
+                    let row = &mut row[2 * i * SPAN..(2 * (i + 1) * SPAN).min(w)];
+                    wide(|| part.change.apply(row, (part.from, y), part.width, &mut room));
+                }
+            }
+        });
+        Ok(painted)
+    }
 }
 
 #[cfg(test)]
@@ -284,8 +323,9 @@ mod tests {
         };
         let day = image(&wall);
         let painted = || Rgb { w: 2 * w, h: 2 * h, px: (0..4 * w * h).map(|i| { let v = wall(i / (2 * w) / 2 * w + i % (2 * w) / 2); [v, v, v, 255] }).collect() };
-        let fog = relit(painted(), &day, &image(&|i| 100 + wall(i) / 4)).unwrap();
-        let night = relit(painted(), &day, &image(&|i| if lamp(i) { 250 } else { wall(i) / 4 })).unwrap();
+        let relit = |light: &Image565| Relight::new(&day, light).unwrap().apply(painted()).unwrap();
+        let fog = relit(&image(&|i| 100 + wall(i) / 4));
+        let night = relit(&image(&|i| if lamp(i) { 250 } else { wall(i) / 4 }));
         for (i, p) in fog.px.iter().enumerate() {
             let v = wall(i / (2 * w) / 2 * w + i % (2 * w) / 2);
             assert!(p[0].abs_diff(100 + v / 4) < 9 && p[3] == 255, "{i}: {v} became {p:?}");

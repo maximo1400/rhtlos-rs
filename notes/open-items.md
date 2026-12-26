@@ -16,7 +16,7 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
 - Done (2026-12-26): Robin remade as a 3D figure in all his moves, 7136 frames (`tools/art/robin`; the pack, 38 MB, lies in
   `<data_dir>/remade`, see `notes/rendering.md`; it is not part of the repository or a release yet). In work the same way:
   Little John, the soldiers with shields (one figure, six colours), Robin in town clothes.
-- Towns painted at twice the size: Derby, York, Lincoln and Leicester done; Nottingham is painted, too, and goes into the game next.
+- Towns painted at twice the size: Derby, York, Lincoln, Leicester and Nottingham: all done.
 - Waiting (the computer was overloaded): trees of the towns, third try (branch `remake-town-trees-3`).
 - Checked (2026-12-25) with the finished HD pack: upscaled characters sit well on the remade ground of Sherwood and the
   crossroads. It showed the leaf piles and pits cut straight at their frame; fixed.

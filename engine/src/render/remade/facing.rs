@@ -321,7 +321,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 None
             };
             // Walls and roofs repeat the old ground exactly or not at all [data]. What moves, a drawbridge or its winch,
-            // may have a piece of ground with it, in every frame.
+            // may have a piece of ground with it, in every frame. With a single frame it is a wall too, whatever its name.
             let exact = if wheel || object.name.to_lowercase().contains("patch") {
                 vec![true; old.len()]
             } else if kind == SpriteKind::Element {
@@ -339,7 +339,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                         covered[(y + i / w as usize) * size.0 + x + i % w as usize] += 1;
                     }
                 }
-                covered.into_iter().map(|n| n < all).collect()
+                covered.into_iter().map(|n| all == 1 || n < all).collect()
             };
             Ok(Some(Site {
                 at: (l, t),
@@ -490,8 +490,8 @@ mod tests {
     /// Every wall, door, drawbridge, candle, fire and water of the towns lies on the painting, in each state.
     #[test]
     fn facings_are_drawn_in_every_light() {
-        const NAMES: [&str; 15] = ["Patch0", "Pont_levis", "bougie", "feu", "torche", "herse", "mecanisme", "porte0", "flotte", "Riviere", "fumee", "patch08", "riviere", "bulles", "Pontlevis"];
-        const SEEN: [(&str, usize); 11] = [("Str02_Der_MP", 20), ("H03_Der_MK", 20), ("S04_Der_EC", 20), ("Str03_Yor_MK", 62), ("H10_Yor_VL", 60), ("S05_Yrk_EC", 60), ("H01_Lin_VL", 41), ("Str01_Lin_EC", 41), ("H05_Lin_EC", 41), ("H04_Lei_VL", 49), ("S02_Lei_MP", 49)];
+        const NAMES: [&str; 20] = ["Patch0", "Pont_levis", "bougie", "feu", "torche", "herse", "mecanisme", "porte0", "flotte", "Riviere", "fumee", "patch08", "riviere", "bulles", "Pontlevis", "chateau", "prison", "eglise", "- eau", "cheminee"];
+        const SEEN: [(&str, usize); 15] = [("Str02_Der_MP", 20), ("H03_Der_MK", 20), ("S04_Der_EC", 20), ("Str03_Yor_MK", 62), ("H10_Yor_VL", 60), ("S05_Yrk_EC", 60), ("H01_Lin_VL", 41), ("Str01_Lin_EC", 41), ("H05_Lin_EC", 41), ("H04_Lei_VL", 49), ("S02_Lei_MP", 49), ("S01_Not_VL", 47), ("H09_Not_VL", 47), ("H02_Not_EC", 47), ("H07_Not_MK", 47)];
         let Some(gd) = test_game_data() else { return };
         let bank = SpriteBank::open_game_shared(&gd).unwrap();
         let mut all = Vec::new();

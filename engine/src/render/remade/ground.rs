@@ -8,7 +8,7 @@ use super::super::{Camera, SceneRenderer};
 use super::ahead::for_all;
 use super::water::{Water, is_water};
 use super::facing::Facings;
-use super::relight::relit;
+use super::relight::Relight;
 use super::{Remade, Wind, is_checkered, pickups, swing};
 use crate::formats::backdrop::{Image565, load_images};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT, rgb565_to_rgb888};
@@ -36,11 +36,19 @@ const GROUNDS: [(&str, (u32, u32), &[u8]); 5] = [
 
 /// The towns, painted by day for every light (`relight.rs`), with sprites that lie on them (`facing.rs`). To add one:
 /// its picture, a line here, and a mission for each of its lights in the tests.
-const TOWNS: [(&str, (u32, u32), &[u8]); 4] = [
+const TOWNS: [(&str, (u32, u32), &[u8]); 5] = [
     ("Derby", (1920, 2752), include_bytes!("../../../art/remade/ground/Derby.jpg")),
     ("York", (3136, 2318), include_bytes!("../../../art/remade/ground/York.jpg")),
     ("Lincoln", (2944, 2176), include_bytes!("../../../art/remade/ground/Lincoln.jpg")),
     ("Leicester", (3136, 1984), include_bytes!("../../../art/remade/ground/Leicester.jpg")),
+    ("Nottingham", (2304, 3520), include_bytes!("../../../art/remade/ground/Nottingham.jpg")),
+];
+
+/// What another map of a town has besides, in the light of day, and where it lies on the painting: the banners, stall and
+/// targets of the contest in Nottingham's castle [data]. By town, map and thing.
+const THINGS: [(&str, (usize, usize), &[u8]); 2] = [
+    ("Nottingham-custom1-stall", (1784, 1704), include_bytes!("../../../art/remade/ground/Nottingham-custom1-stall.jpg")),
+    ("Nottingham-custom1-targets", (624, 2320), include_bytes!("../../../art/remade/ground/Nottingham-custom1-targets.jpg")),
 ];
 
 /// A picture without holes, RGBA.
@@ -85,6 +93,15 @@ impl Rgb {
             }
         });
         Self { w, h, px }
+    }
+
+    /// Lay a smaller picture over it.
+    fn lay(&mut self, (x, y): (usize, usize), over: &Self) -> Result<()> {
+        ensure!(x + over.w <= self.w && y + over.h <= self.h, "{}x{} at {x},{y}", over.w, over.h);
+        for (row, from) in self.px.chunks_exact_mut(self.w).skip(y).zip(over.px.chunks_exact(over.w)) {
+            row[x..][..over.w].copy_from_slice(from);
+        }
+        Ok(())
     }
 
     /// The rectangle at `x`, `y`; the nearest pixel stands for those outside.
@@ -338,17 +355,25 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let own = if time == "day" { name.to_string() } else { format!("{name}-{time}") };
         let town = TOWNS.iter().find(|g| g.0.eq_ignore_ascii_case(&name) && g.1 == size);
         let Some((name, _, jpeg)) = town.or_else(|| GROUNDS.iter().find(|g| g.0.eq_ignore_ascii_case(&own) && g.1 == size)) else { return Ok(None) };
-        let paint = || match dir {
+        let read = |name: &str, jpeg: &[u8]| match dir {
             Some(dir) => Rgb::decode(&std::fs::read(dir.join(format!("{name}.jpg")))?),
             None => Rgb::decode(jpeg),
         };
-        let full = if town.is_some() && time != "day" {
-            let path = &scene.backdrop_path;
-            let (painted, day) = std::thread::scope(|s| {
-                let day = s.spawn(|| by_day(path));
-                (paint(), day.join().expect("backdrop"))
+        let paint = || read(name, jpeg);
+        let things: Vec<_> = THINGS.iter().filter(|t| t.0.starts_with(&format!("{name}-{time}-"))).collect();
+        let full = if !things.is_empty() {
+            let mut full = paint()?;
+            for (name, at, jpeg) in things {
+                full.lay(*at, &read(name, jpeg)?)?;
+            }
+            full
+        } else if town.is_some() && time != "day" {
+            let (path, backdrop) = (&scene.backdrop_path, &scene.backdrop);
+            let (painted, light) = std::thread::scope(|s| {
+                let light = s.spawn(|| Relight::new(&by_day(path)?, backdrop));
+                (paint(), light.join().expect("light"))
             });
-            relit(painted?, &day?, &scene.backdrop)?
+            light?.apply(painted?)?
         } else {
             paint()?
         };
@@ -491,7 +516,7 @@ mod tests {
     fn towns_are_painted_for_all_their_lights() {
         let Some(gd) = test_game_data() else { return };
         for (name, size, _) in &TOWNS {
-            for time in ["Day", "Fog", "Night"] {
+            for time in ["Day", "Fog", "Night", "Custom1"] {
                 let there = gd.find(&["DATA", "Levels", time, &format!("{name}.map")]).is_some();
                 assert_eq!(there, IN_TOWN.iter().any(|m| (m.1, m.2) == (*name, time)), "{name} {time}");
             }
@@ -510,7 +535,7 @@ mod tests {
     const MISSIONS: [(&str, usize); GROUNDS.len()] = [("Tac01_FoA_MP", 1), ("Tac02_FoB_EC", 0), ("Tac03_FoC_MP", 1), ("Sherwood", 0), ("SherwoodOutro", 0)];
 
     /// A mission for every light of every town, and the time it plays.
-    const IN_TOWN: [(&str, &str, &str); 11] = [
+    const IN_TOWN: [(&str, &str, &str); 15] = [
         ("Str02_Der_MP", "Derby", "Day"),
         ("H03_Der_MK", "Derby", "Fog"),
         ("S04_Der_EC", "Derby", "Night"),
@@ -522,6 +547,10 @@ mod tests {
         ("H05_Lin_EC", "Lincoln", "Night"),
         ("H04_Lei_VL", "Leicester", "Day"),
         ("S02_Lei_MP", "Leicester", "Night"),
+        ("S01_Not_VL", "Nottingham", "Day"),
+        ("H09_Not_VL", "Nottingham", "Fog"),
+        ("H02_Not_EC", "Nottingham", "Night"),
+        ("H07_Not_MK", "Nottingham", "Custom1"),
     ];
 
     /// York's door on the castle wall looks much like the closed one that is painted, and must be drawn all the same.
@@ -574,8 +603,8 @@ mod tests {
                 let sum: u32 = (0..CELL * CELL).map(|i| px[4 * ((cy * CELL + i / CELL) * w + cx * CELL + i % CELL)..][..3].iter().map(|&c| u32::from(c)).sum::<u32>()).sum();
                 sum as f32 / (3 * CELL * CELL) as f32
             };
-            // The original's pigs and cows by night have the light of day; the new ones do not.
-            let beast = |cx: usize, cy: usize| scene.sprites.iter().filter(|s| ["cochon", "vache"].iter().any(|n| s.object().name.contains(n))).any(|s| {
+            // The original's pigs, cows and the banners of Nottingham's gate by night have the light of day; the new ones do not.
+            let beast = |cx: usize, cy: usize| scene.sprites.iter().filter(|s| ["cochon", "vache", "drapeau06"].iter().any(|n| s.object().name.contains(n))).any(|s| {
                 let f = &s.group().frames[0];
                 let b = bank.frame(f.bank_frame).unwrap();
                 let hit = |at: i32, long: u16, c: usize| at < ((c + 1) * CELL) as i32 && at + i32::from(long) > (c * CELL) as i32;
