@@ -126,19 +126,6 @@ impl<T: Send + 'static> Ahead<T> {
             Piece::Taken => None,
         }
     }
-
-    /// Piece `i` if a worker has already finished it; never blocks.
-    pub(super) fn try_take_ready(&self, i: usize) -> Option<T> {
-        let mut piece = self.all.pieces.get(i)?.try_lock().ok()?;
-        if matches!(*piece, Piece::Done(_)) {
-            match std::mem::replace(&mut *piece, Piece::Taken) {
-                Piece::Done(t) => Some(t),
-                _ => None,
-            }
-        } else {
-            None
-        }
-    }
 }
 
 impl<T> Drop for Ahead<T> {

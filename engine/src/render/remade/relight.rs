@@ -3,11 +3,13 @@
 //! painting gets the same change. Haze so takes contrast away and does not merely brighten. Where the original shows
 //! something else in this light, a lamp lit or a door open, the difference that is left is laid over the painting.
 
-use super::ahead::{spread_out, wide};
+use super::ahead::{lock, threads, wide};
 use super::ground::Rgb;
 use crate::formats::backdrop::Image565;
 use crate::formats::rgb565_to_rgb888;
 use anyhow::{Result, ensure};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Rows of the original done at once, and how many more on either side they depend on. Even.
 pub(super) const BAND: usize = 128;
@@ -106,7 +108,18 @@ fn convolve_pairs<'a>(out: &mut [f32], kernel: &[f32], pair: impl Fn(usize) -> (
 #[inline(always)]
 fn blur_wide(src: &[f32], w: usize, sigma: f32, scratch: &mut BlurScratch, out: &mut Vec<f32>) {
     let n = (2.8 * sigma).ceil() as usize;
-    let mut kernel: Vec<f32> = (0..=n).map(|i| (-((i * i) as f32) / (2. * sigma * sigma)).exp()).collect();
+    let two_s2 = 2. * sigma * sigma;
+    let mut kbuf = [0.0f32; 8];
+    let mut kvec: Vec<f32>;
+    let kernel: &mut [f32] = if n < 8 {
+        for (i, slot) in kbuf[..=n].iter_mut().enumerate() {
+            *slot = (-((i * i) as f32) / two_s2).exp();
+        }
+        &mut kbuf[..=n]
+    } else {
+        kvec = (0..=n).map(|i| (-((i * i) as f32) / two_s2).exp()).collect();
+        &mut kvec
+    };
     let total = 2. * kernel.iter().sum::<f32>() - 1.;
     kernel.iter_mut().for_each(|k| *k /= total);
     kernel[0] /= 2.;
@@ -118,12 +131,12 @@ fn blur_wide(src: &[f32], w: usize, sigma: f32, scratch: &mut BlurScratch, out: 
         line[..n].fill(row[0]);
         line[n..n + w].copy_from_slice(row);
         line[n + w..].fill(row[w - 1]);
-        convolve_pairs(across_row, &kernel, |d| (&line[n - d..], &line[n + d..]));
+        convolve_pairs(across_row, kernel, |d| (&line[n - d..], &line[n + d..]));
     }
     out.resize(src.len(), 0.);
     let across = &scratch.across[..src.len()];
     for (y, out_row) in out.chunks_exact_mut(w).enumerate() {
-        convolve_pairs(out_row, &kernel, |d| (&across[y.saturating_sub(d) * w..], &across[(y + d).min(h - 1) * w..]));
+        convolve_pairs(out_row, kernel, |d| (&across[y.saturating_sub(d) * w..], &across[(y + d).min(h - 1) * w..]));
     }
 }
 
@@ -170,17 +183,24 @@ macro_rules! each {
 fn halved_by(w: usize, h: usize, out: &mut Vec<f32>, mut f: impl FnMut(usize) -> f32) {
     let hw = w / 2;
     let hh = h / 2;
-    out.clear();
-    out.reserve(hw * hh);
-    for y in 0..hh {
+    out.resize(hw * hh, 0.);
+    for (y, row) in out.chunks_exact_mut(hw).enumerate() {
         let r0 = 2 * y * w;
         let r1 = r0 + w;
-        for x in 0..hw {
+        for (x, slot) in row.iter_mut().enumerate() {
             let i0 = r0 + 2 * x;
             let i1 = r1 + 2 * x;
-            out.push((f(i0) + f(i0 + 1) + f(i1) + f(i1 + 1)) / 4.);
+            *slot = (f(i0) + f(i0 + 1) + f(i1) + f(i1 + 1)) / 4.;
         }
     }
+}
+
+#[inline(always)]
+fn mean_by(w: usize, h: usize, blur_scratch: &mut BlurScratch, half_tmp: &mut Vec<f32>, f: impl FnMut(usize) -> f32) -> Vec<f32> {
+    halved_by(w, h, half_tmp, f);
+    let mut out = Vec::new();
+    blur_wide(half_tmp, w / 2, REACH, blur_scratch, &mut out);
+    out
 }
 
 #[inline(always)]
@@ -226,36 +246,30 @@ impl Change {
     fn find(day: &Planes, other: &Planes, w: usize, blur_scratch: &mut BlurScratch, half_tmp: &mut Vec<f32>) -> Self {
         let h = day[0].len() / w;
         let hw = w / 2;
-        let mut mean_by = |blur_scratch: &mut BlurScratch, f: &mut dyn FnMut(usize) -> f32| {
-            halved_by(w, h, half_tmp, f);
-            let mut out = Vec::new();
-            blur_wide(half_tmp, hw, REACH, blur_scratch, &mut out);
-            out
-        };
         let old: Planes = std::array::from_fn(|c| {
             let src = &day[c];
-            mean_by(blur_scratch, &mut |i| src[i])
+            mean_by(w, h, blur_scratch, half_tmp, |i| src[i])
         });
         let new: Planes = std::array::from_fn(|c| {
             let src = &other[c];
-            mean_by(blur_scratch, &mut |i| src[i])
+            mean_by(w, h, blur_scratch, half_tmp, |i| src[i])
         });
         let bright = each!(r in day[0], g in day[1], b in day[2] => light([r, g, b]));
-        let squares = mean_by(blur_scratch, &mut |i| bright[i] * bright[i]);
+        let squares = mean_by(w, h, blur_scratch, half_tmp, |i| bright[i] * bright[i]);
         let (was, is) = (each!(r in old[0], g in old[1], b in old[2] => light([r, g, b])), each!(r in new[0], g in new[1], b in new[2] => light([r, g, b])));
         let gain: Planes = std::array::from_fn(|c| {
             let oc = &other[c];
-            let both = mean_by(blur_scratch, &mut |i| bright[i] * oc[i]);
+            let both = mean_by(w, h, blur_scratch, half_tmp, |i| bright[i] * oc[i]);
             each!(both in both, was in was, new in new[c], squares in squares => {
                 ((both - was * new + FLAT * ((new + 6.) / (was + 6.)).min(1.)) / (squares - was * was + FLAT)).clamp(0., 3.)
             })
         });
         // Of all three colours together.
-        let own = mean_by(blur_scratch, &mut |i| {
+        let own = mean_by(w, h, blur_scratch, half_tmp, |i| {
             let g = grey([day[0][i], day[1][i], day[2][i]]);
             dot(g, g)
         });
-        let both = mean_by(blur_scratch, &mut |i| {
+        let both = mean_by(w, h, blur_scratch, half_tmp, |i| {
             dot(grey([day[0][i], day[1][i], day[2][i]]), grey([other[0][i], other[1][i], other[2][i]]))
         });
         let apart = each!(r in old[0], g in old[1], b in old[2], s in new[0], h in new[1], c in new[2] => dot(grey([r, g, b]), grey([s, h, c])));
@@ -275,7 +289,7 @@ impl Change {
         let tint = soft_half(tint);
         let lift = lift.map(&mut soft_half);
 
-        let mut left: Planes = std::array::from_fn(|_| Vec::with_capacity(bright.len()));
+        let mut left: Planes = std::array::from_fn(|_| vec![0.; bright.len()]);
         let mut tint_row = Vec::new();
         let mut gain_row = Vec::new();
         let mut lift_row = Vec::new();
@@ -287,16 +301,17 @@ impl Change {
                 stretch::<2>(&lift[c], hw, y, &mut lift_row);
                 let (day_s, other_s) = (&day[c][y * w..][..w], &other[c][y * w..][..w]);
                 let (gain_s, lift_s) = (&gain_row[..w], &lift_row[..w]);
-                left[c].extend((0..w).map(|x| {
+                let dst = &mut left[c][y * w..][..w];
+                for x in 0..w {
                     let made = gain_s[x] * bright_row[x] + tint_s[x] * (day_s[x] - bright_row[x]) + lift_s[x];
-                    other_s[x] - made.clamp(0., 255.)
-                }));
+                    dst[x] = other_s[x] - made.clamp(0., 255.);
+                }
             }
         }
         // Where most of the marks are others than by day (the gate that is broken in one light alone), all of them
         // are the original's.
-        let marks = mean_by(blur_scratch, &mut |i| dot([other[0][i], other[1][i], other[2][i]], [other[0][i], other[1][i], other[2][i]]));
-        let missed = mean_by(blur_scratch, &mut |i| dot([left[0][i], left[1][i], left[2][i]], [left[0][i], left[1][i], left[2][i]]));
+        let marks = mean_by(w, h, blur_scratch, half_tmp, |i| dot([other[0][i], other[1][i], other[2][i]], [other[0][i], other[1][i], other[2][i]]));
+        let missed = mean_by(w, h, blur_scratch, half_tmp, |i| dot([left[0][i], left[1][i], left[2][i]], [left[0][i], left[1][i], left[2][i]]));
         let strange = each!(missed in missed, marks in marks, r in new[0], g in new[1], b in new[2] => {
             let all = marks - (r * r + g * g + b * b);
             ((missed / (all + FLAT) - STRANGE.0) / (STRANGE.1 - STRANGE.0)).clamp(0., 1.)
@@ -368,20 +383,22 @@ impl Change {
 }
 
 /// Unpack a rectangular slice of an RGB565 image into three float planes in one pass.
+#[inline(always)]
 fn unpack_planes(im: &Image565, rows: std::ops::Range<usize>, left: usize, right: usize, out: &mut Planes) {
     let w = im.width as usize;
-    let n = rows.len() * (right - left);
-    out.iter_mut().for_each(|v| {
-        v.clear();
-        v.reserve(n);
-    });
+    let sw = right - left;
+    let n = rows.len() * sw;
+    out.iter_mut().for_each(|v| v.resize(n, 0.));
     let [r_out, g_out, b_out] = out;
-    for y in rows {
-        for &p in &im.pixels[y * w + left..y * w + right] {
-            let [r, g, b] = rgb565_to_rgb888(p);
-            r_out.push(f32::from(r));
-            g_out.push(f32::from(g));
-            b_out.push(f32::from(b));
+    for (row_i, y) in rows.enumerate() {
+        let src = &im.pixels[y * w + left..y * w + right];
+        let off = row_i * sw;
+        let (rr, gg, bb) = (&mut r_out[off..off + sw], &mut g_out[off..off + sw], &mut b_out[off..off + sw]);
+        for i in 0..sw {
+            let [r, g, b] = rgb565_to_rgb888(src[i]);
+            rr[i] = f32::from(r);
+            gg[i] = f32::from(g);
+            bb[i] = f32::from(b);
         }
     }
 }
@@ -391,53 +408,89 @@ fn top(band: usize) -> usize {
     (band * BAND).saturating_sub(ROOM)
 }
 
-/// Relight one band (`band * 2 * BAND ..`) of `painted` (`2 * day.width` wide) in place, span by span, so only one
-/// span's working tables live in memory at a time.
-pub(super) fn relight_band(day: &Image565, other: &Image565, band: usize, painted: &mut [[u8; 4]]) -> Result<()> {
+/// Per-thread scratch buffers reused across all `(span, band)` tasks in [`relight_all`].
+#[derive(Default)]
+pub(super) struct SpanScratch {
+    day: Planes,
+    other: Planes,
+    blur: BlurScratch,
+    half_tmp: Vec<f32>,
+    apply: ApplyScratch,
+}
+
+/// Number of horizontal spans in an original-resolution width `orig_w`.
+pub(super) fn span_count(orig_w: usize) -> usize {
+    orig_w.div_ceil(SPAN)
+}
+
+/// Relight one `(band, span)` slice of `painted_band` in place. Runs `Change::find` lock-free and
+/// holds `painted_band`'s mutex only while writing the finished span.
+pub(super) fn relight_span(
+    day: &Image565,
+    other: &Image565,
+    band: usize,
+    span: usize,
+    painted_band: &Mutex<&mut [[u8; 4]]>,
+    s: &mut SpanScratch,
+) {
+    let (w, h) = (day.width as usize, day.height as usize);
+    let full_w = 2 * w;
+    let rows = top(band)..((band + 1) * BAND + ROOM).min(h);
+    let first = 2 * (band * BAND - top(band));
+    let from = span * SPAN;
+    let (left, right) = (from.saturating_sub(SIDE), (from + SPAN + SIDE).min(w));
+    let sw = right - left;
+    let dst_x0 = 2 * from;
+    let dst_x1 = (2 * (from + SPAN)).min(full_w);
+    let x_off = 2 * (from - left);
+    let change = wide(|| {
+        unpack_planes(day, rows.clone(), left, right, &mut s.day);
+        unpack_planes(other, rows, left, right, &mut s.other);
+        Change::find(&s.day, &s.other, sw, &mut s.blur, &mut s.half_tmp)
+    });
+    let mut band_px = lock(painted_band);
+    wide(|| change.apply_span(&mut band_px, full_w, dst_x0, dst_x1, (x_off, first), 2 * sw, &mut s.apply));
+}
+
+/// Relight a whole `painted` picture across `(span, band)` tasks in parallel. Ordering tasks by
+/// `(span, band)` keeps worker threads on distinct bands so applying a span never contends on a lock.
+pub(super) fn relight_all(day: &Image565, other: &Image565, mut painted: Rgb) -> Result<Rgb> {
     let (w, h) = (day.width as usize, day.height as usize);
     ensure!((day.width, day.height) == (other.width, other.height), "two sizes of one map");
     ensure!(w % 2 == 0 && h % 2 == 0, "{w}x{h}");
     let full_w = 2 * w;
-    ensure!(painted.len() % full_w == 0, "band rows");
-    let rows = top(band)..((band + 1) * BAND + ROOM).min(h);
-    let first = 2 * (band * BAND - top(band));
-    let spans = w.div_ceil(SPAN);
-    let mut day_planes: Planes = Default::default();
-    let mut other_planes: Planes = Default::default();
-    let mut blur_scratch = BlurScratch::default();
-    let mut half_tmp = Vec::new();
-    let mut apply_scratch = ApplyScratch::default();
-    for s in 0..spans {
-        let from = s * SPAN;
-        let (left, right) = (from.saturating_sub(SIDE), (from + SPAN + SIDE).min(w));
-        unpack_planes(day, rows.clone(), left, right, &mut day_planes);
-        unpack_planes(other, rows.clone(), left, right, &mut other_planes);
-        let sw = right - left;
-        let dst_x0 = 2 * from;
-        let dst_x1 = (2 * (from + SPAN)).min(full_w);
-        let x_off = 2 * (from - left);
-        wide(|| {
-            let change = Change::find(&day_planes, &other_planes, sw, &mut blur_scratch, &mut half_tmp);
-            change.apply_span(painted, full_w, dst_x0, dst_x1, (x_off, first), 2 * sw, &mut apply_scratch);
+    ensure!((painted.w, painted.h) == (full_w, 2 * h), "painted at {}x{}", painted.w, painted.h);
+
+    let bands: Vec<Mutex<&mut [[u8; 4]]>> = painted.px.chunks_mut(2 * BAND * full_w).map(Mutex::new).collect();
+    let num_bands = bands.len();
+    let spans = span_count(w);
+    let total = spans * num_bands;
+    let next = AtomicUsize::new(0);
+    let workers = threads().min(total.max(1));
+
+    let run = || {
+        let mut s = SpanScratch::default();
+        loop {
+            let task = next.fetch_add(1, Ordering::Relaxed);
+            if task >= total {
+                break;
+            }
+            relight_span(day, other, task % num_bands, task / num_bands, &bands[task % num_bands], &mut s);
+        }
+    };
+
+    if workers <= 1 {
+        run();
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (1..workers).map(|_| scope.spawn(run)).collect();
+            run();
+            for handle in handles {
+                handle.join().expect("relight");
+            }
         });
     }
-    Ok(())
-}
-
-/// Relight a whole `painted` picture in bands side by side.
-pub(super) fn relight_all(day: &Image565, other: &Image565, mut painted: Rgb) -> Result<Rgb> {
-    let (w, h) = (2 * day.width as usize, 2 * day.height as usize);
-    ensure!((painted.w, painted.h) == (w, h), "painted at {}x{}", painted.w, painted.h);
-    let mut chunks: Vec<_> = painted.px.chunks_mut(2 * BAND * w).enumerate().map(std::sync::Mutex::new).collect();
-    let errs: Vec<anyhow::Error> = spread_out(chunks.len(), |i| {
-        let mut guard = super::ahead::lock(&chunks[i]);
-        let (band, px) = &mut *guard;
-        relight_band(day, other, *band, px).err()
-    });
-    if let Some(err) = errs.into_iter().next() {
-        return Err(err);
-    }
-    let _ = &mut chunks;
+    drop(bands);
     Ok(painted)
 }
 

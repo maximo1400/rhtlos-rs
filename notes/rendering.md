@@ -687,20 +687,25 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
     Frame times as with the old backdrop.
 - **Loading** (`render/remade/ahead.rs`: half the cores, 2 to 8 threads; nested `spread_out` / `for_all` inside `Ahead` workers stay
   serial so background threads do not oversubscribe the render thread). The town ground JPEGs have a restart marker after every 32 rows
-  of blocks (256 px = 128 original rows, matching `relight::BAND`), so `BandPool` (`ground.rs`) decodes, relights (`relight_band`,
-  span by span with reusable scratch buffers and single-pass `blur`, keeping only one span's tables in memory), and halves each band
-  on demand for the visible view first, while background workers finish the rest nearest to the view. Finished town grounds (`.rhg`,
-  memory-mapped and CRC-checked per band) and town facings (`.rhf`, CRC-checked per frame) are cached under
-  `$XDG_CACHE_HOME/robinhood/remade-v1` (`render/remade/cache.rs`), keyed by art bytes, overlays, original backdrops, and format
-  version, pruned oldest-first to stay within 1 GiB. `Facings` builds sites lazily and uploads only the zoom level drawn; `Ahead`
-  makes frames over 1,000 px in the background, largest first, and idle frames pre-upload one ready large wall (`≥ 16,000` original px).
-  2× ground tiles use a 512×512 grid at zoom > 1 and 1024×1024 at zoom ≤ 1 so every backdrop texture is at most 1026×1026 (4.2 MB);
-  visible tiles upload when needed and idle frames pre-upload one ready tile (preferring the other zoom level in view so crossing zoom 1
-  does not burst). In `ui/icons.rs`, in-mission HUD and scroll sheets are unpacked before menu and campaign sheets.
-  On `08fa4f5` vs `perf-start` (medians of 5 alternating runs, `--bench-seconds 0.04`): warm cache drops startup from 1.60–2.30 s
-  (2.43–4.61 s on a busy machine) to 0.75–0.85 s (vs 0.40–0.43 s before the remake) and peak RSS from 608–708 MiB to 361–412 MiB
-  (456–531 MiB over 15 s play); 15 s play `scene` max drops from 39–79 ms to 7–15 ms (H02/S02/H10 frame max 7–15 ms; S01 frame max
-  27–34 ms due to first-time scroll UI upload).
+  of blocks (256 px = 128 original rows, matching `relight::BAND`). By day, each band is unpacked and halved while still in cache
+  (`Rgb::decode_and_halve`); for fog and night, band decoding overlaps with loading the day `.map` and relighting round-robin
+  `(band, span)` tasks (`decode_relight_and_halve`, using single-pass `blur`, inlined halving, and per-thread scratch buffers so no
+  whole-map `Relight` table is kept in memory), halving each band as its last span finishes. Relit grounds (`.rhg`, 2× RGB only,
+  lossless 8-pixel block delta per band, halved on load; day towns unpack straight from JPEG) and town facings (`.rhf`, lossless QOI
+  RGBA per frame) are cached under `$XDG_CACHE_HOME/robinhood/remade-v2` (`render/remade/cache.rs`), keyed by art bytes, overlays,
+  original backdrops, and format version, CRC32-checked on read, written in the background, and pruned oldest-first to stay within
+  512 MiB (about 25 MB for day towns and 73–91 MB for relit towns). `Facings` skips building sites when every big frame is cached;
+  on a cold miss it builds sites in parallel, orders currently active frames ahead of inactive patch states in `Ahead` (> 2,000 px),
+  and streams finished frames to one background QOI encoder thread. Small/medium facings upload both zoom levels together on first draw
+  while very large ones (`≥ 16,000` original px) upload only the zoom level drawn. 2× ground tiles use a 512×512 grid at zoom > 1 and
+  1024×1024 at zoom ≤ 1 so every backdrop texture is at most 1026×1026 (4.2 MB); visible tiles upload when needed, idle frames
+  pre-upload one tile (preferring the other zoom level in view so crossing zoom 1 does not burst), and each pixel level is dropped once
+  all its tiles are uploaded. In `ui/icons.rs`, in-mission HUD and scroll sheets are unpacked before menu and campaign sheets.
+  On `08fa4f5` vs `perf-start` (5 alternating runs, `--bench-seconds 0.04`, load 0.5–6.0): first-visit startup is at or faster than
+  `main` (512 vs 505 ms day, 694–729 vs 715–776 ms night; empty cache 608 vs 615 ms day, 842–881 vs 847–946 ms night), warm startup
+  drops to 377–409 ms (vs 231–234 ms before the remake), and peak RSS drops from 608–703 MB to 586–665 MB cold / 413–475 MB warm.
+  Over 6 s and 15 s play (`--bench`), median frame times match `main` (0.25–0.39 ms, `textures p50 = 0`), while `scene` max drops from
+  8.3–15.8 ms to 5.4–13.2 ms cold and 3.5–7.2 ms warm.
   People made from scratch need nothing of the kind: a frame of Robin is read and made in 1 ms (1.2 at most).
 - **Leaves** over the original's backdrops of the towns were tried twice before these were painted (branches `remake-town-trees`,
   `remake-town-trees-2`): sharp close by, but harsher than the original beside its walls. Their fine detail alone now replaces the painter's large, star-shaped leaves

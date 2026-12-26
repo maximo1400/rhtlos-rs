@@ -66,7 +66,7 @@ pub fn pixels(id: u32, slot: u8) -> Option<Vec<u8>> {
 /// Unpack all sheets, and the large scrolls, on other threads: in the middle of the game one would hold up a frame for up to a fifth of a second.
 pub fn load_ahead() {
     static BEGUN: AtomicUsize = AtomicUsize::new(0);
-    const THREADS: usize = 3;
+    const THREADS: usize = 1;
     if BEGUN.load(Ordering::Relaxed) == 0 {
         super::paint::load_remade_ahead();
         for _ in 0..THREADS {

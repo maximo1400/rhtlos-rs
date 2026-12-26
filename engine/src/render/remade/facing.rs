@@ -3,8 +3,8 @@
 //! still show just that, the painting is drawn; what is theirs comes from the HD pack if there is one, whatever its
 //! options say, and fades into the painting.
 
-use super::ahead::{Ahead, for_all, lock};
-use super::cache::{CacheKey, FacingCache, facing_key};
+use super::ahead::{Ahead, for_all, lock, spread_out};
+use super::cache::{CacheKey, EncodedLevel, FacingCache, facing_key};
 use super::ground::GroundSource;
 use super::relight::{blur, stretched};
 use super::{Image, Picture, calm, is_checkered, moving};
@@ -16,10 +16,10 @@ use crate::render::{Camera, SceneRenderer, profile};
 use crate::scene::{Placement, Scene, SpriteKind};
 use anyhow::Result;
 use sdl3::render::{Canvas, RenderTarget, Texture};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 /// By how much a sprite must differ from the old ground to count as something else, and to count wholly: one step of
 /// 16-bit colour is 8.
@@ -29,6 +29,9 @@ const OTHER: f32 = 21.;
 const EDGE: f32 = 45.;
 /// Frames with more pixels than this are made ahead of time.
 const BIG: u32 = 2000;
+/// Very large facings (e.g. building walls) upload lazily per zoom level when drawn;
+/// smaller facings upload both zoom levels together so crossing zoom = 1 does not add upload frames.
+const HUGE: u32 = 16_000;
 /// By its name a river, it is the turning wheel of Leicester's mill, with some water at its foot [data].
 const WHEEL: &str = "Leicester - riviere_b3";
 
@@ -129,56 +132,89 @@ struct Made<'tc> {
     img: [Option<Image>; 2],
 }
 
-/// Collects computed facings and writes the `.rhf` disk cache once all `big` frames are ready,
-/// or writes the already-computed subset on drop so even short runs populate the cache.
+enum EncodeMsg {
+    Raw(usize, Arc<Option<[Image; 2]>>),
+    PreEncoded(usize, Option<[EncodedLevel; 2]>),
+}
+
+/// Encodes finished facings to QOI on one background thread (freeing raw RGBA immediately) and writes
+/// `.rhf` once all `big` frames finish — or writes the already-encoded subset on drop in a few milliseconds.
 struct FacingRecorder {
-    key: CacheKey,
-    keys: Vec<Key>,
-    slots: Vec<Mutex<Option<Arc<Option<[Image; 2]>>>>>,
-    done: AtomicUsize,
-    started: AtomicBool,
-    had_partial: bool,
-    writer: Mutex<Option<std::thread::JoinHandle<()>>>,
+    tx: Mutex<Option<mpsc::Sender<EncodeMsg>>>,
+    stop: Arc<AtomicBool>,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl FacingRecorder {
-    fn record(&self, n: usize, value: Arc<Option<[Image; 2]>>) {
-        let mut slot = lock(&self.slots[n]);
-        if slot.is_some() {
-            return;
-        }
-        *slot = Some(value);
-        drop(slot);
-        if self.done.fetch_add(1, Ordering::AcqRel) + 1 == self.keys.len() && !self.started.swap(true, Ordering::AcqRel) {
-            let kept: Vec<Arc<Option<[Image; 2]>>> = self.slots.iter().filter_map(|s| lock(s).take()).collect();
-            if kept.len() != self.keys.len() {
-                return;
-            }
-            let (key, keys) = (self.key, self.keys.clone());
-            let handle = std::thread::spawn(move || {
-                let items: Vec<(Key, Option<&[Image; 2]>)> = keys.iter().copied().zip(kept.iter().map(|v| v.as_ref().as_ref())).collect();
-                let _ = FacingCache::write(key, &items);
-            });
-            *lock(&self.writer) = Some(handle);
-        }
-    }
-    fn flush(&self) {
-        if let Some(h) = lock(&self.writer).take() {
-            let _ = h.join();
-            return;
-        }
-        // If no cache file existed yet and some frames finished, save those so the next run hits them.
-        if !self.had_partial && self.done.load(Ordering::Acquire) > 0 && !self.started.swap(true, Ordering::AcqRel) {
-            let mut pairs: Vec<(Key, Arc<Option<[Image; 2]>>)> = Vec::new();
-            for (i, slot) in self.slots.iter().enumerate() {
-                if let Some(val) = lock(slot).take() {
-                    pairs.push((self.keys[i], val));
+    fn new(key: CacheKey, keys: Vec<Key>, had_partial: bool) -> Self {
+        let (tx, rx) = mpsc::channel::<EncodeMsg>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let worker = std::thread::spawn(move || {
+            let total = keys.len();
+            let mut slots: Vec<Option<Option<[EncodedLevel; 2]>>> = (0..total).map(|_| None).collect();
+            let mut done = 0usize;
+            while let Ok(msg) = rx.recv() {
+                if stop_bg.load(Ordering::Relaxed) {
+                    break;
+                }
+                let (n, encoded) = match msg {
+                    EncodeMsg::PreEncoded(n, e) => (n, e),
+                    EncodeMsg::Raw(n, arc) => {
+                        let e = arc.as_ref().as_ref().map(|[a, b]| [EncodedLevel::encode(a), EncodedLevel::encode(b)]);
+                        (n, e)
+                    }
+                };
+                if slots[n].is_none() {
+                    slots[n] = Some(encoded);
+                    done += 1;
+                    if done == total {
+                        let items: Vec<(Key, Option<&[EncodedLevel; 2]>)> = keys
+                            .iter()
+                            .copied()
+                            .zip(slots.iter().map(|s| s.as_ref().and_then(Option::as_ref)))
+                            .collect();
+                        let _ = FacingCache::write(key, &items);
+                        return;
+                    }
                 }
             }
-            if !pairs.is_empty() {
-                let items: Vec<(Key, Option<&[Image; 2]>)> = pairs.iter().map(|(k, v)| (*k, v.as_ref().as_ref())).collect();
-                let _ = FacingCache::write(self.key, &items);
+            if !had_partial && done > 0 {
+                let items: Vec<(Key, Option<&[EncodedLevel; 2]>)> = keys
+                    .iter()
+                    .copied()
+                    .zip(&slots)
+                    .filter_map(|(k, s)| s.as_ref().map(|v| (k, v.as_ref())))
+                    .collect();
+                if !items.is_empty() {
+                    let _ = FacingCache::write(key, &items);
+                }
             }
+        });
+        Self {
+            tx: Mutex::new(Some(tx)),
+            stop,
+            worker: Mutex::new(Some(worker)),
+        }
+    }
+
+    fn record_raw(&self, n: usize, value: Arc<Option<[Image; 2]>>) {
+        if let Some(tx) = lock(&self.tx).as_ref() {
+            let _ = tx.send(EncodeMsg::Raw(n, value));
+        }
+    }
+
+    fn record_encoded(&self, n: usize, value: Option<[EncodedLevel; 2]>) {
+        if let Some(tx) = lock(&self.tx).as_ref() {
+            let _ = tx.send(EncodeMsg::PreEncoded(n, value));
+        }
+    }
+
+    fn flush(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = lock(&self.tx).take();
+        if let Some(h) = lock(&self.worker).take() {
+            let _ = h.join();
         }
     }
 }
@@ -195,16 +231,14 @@ pub(super) struct Facings<'tc> {
     ground: Arc<GroundSource>,
     /// By bank frame: an object may stand in several places.
     sites_of: HashMap<u32, Vec<usize>>,
-    /// Each frame where it is drawn, uploaded per zoom level on demand; `None` if the original's own is drawn.
+    /// Each frame where it is drawn; `None` if the original's own is drawn.
     made: RefCell<HashMap<Key, Option<Made<'tc>>>>,
     /// Warm disk cache of pre-computed facings, if present.
     cache: Option<Arc<FacingCache>>,
-    /// The precomputed frames in order, and their index by key.
-    big_keys: Vec<Key>,
+    /// Index into `ahead` for uncached `big` frames.
     big: HashMap<Key, usize>,
     ahead: Option<Ahead<Result<Arc<Option<[Image; 2]>>>>>,
     recorder: Option<Arc<FacingRecorder>>,
-    preupload_next: Cell<usize>,
 }
 
 impl Drop for Facings<'_> {
@@ -479,22 +513,25 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         }
         let mut big = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let patches = scene.sprites.iter().filter(|s| s.kind == SpriteKind::Patch).flat_map(|s| s.object().groups.iter().filter_map(|g| g.frames.first()).map(move |f| (s, f)));
-        let others = scene.sprites.iter().filter(|s| s.kind != SpriteKind::Patch).flat_map(|s| s.group().frames.iter().map(move |f| (s, f)));
-        for (s, f) in patches.chain(others) {
+        // Currently active frames first so `Ahead` finishes what the opening view draws before inactive patch states.
+        let active_patches = scene.sprites.iter().filter(|s| s.kind == SpriteKind::Patch).filter_map(|s| s.group().frames.first().map(|f| (s, f, false)));
+        let others = scene.sprites.iter().filter(|s| s.kind != SpriteKind::Patch).flat_map(|s| s.group().frames.iter().map(move |f| (s, f, false)));
+        let inactive_patches = scene.sprites.iter().filter(|s| s.kind == SpriteKind::Patch).flat_map(|s| s.object().groups.iter().filter_map(|g| g.frames.first()).map(move |f| (s, f, true)));
+        for (s, f, inactive) in active_patches.chain(others).chain(inactive_patches) {
             let p = Placement { bank_frame: f.bank_frame, x: s.origin.0 + i32::from(f.x), y: s.origin.1 + i32::from(f.y) };
             let key = (p.bank_frame, p.x, p.y);
-            if seen.insert(key) && bank.frame(p.bank_frame).is_some_and(|b| u32::from(b.width) * u32::from(b.height) > BIG / 2) {
-                big.extend(site(&sites, &sites_of, bank, &p).map(|(i, at)| (key, i, at)));
+            if seen.insert(key) && bank.frame(p.bank_frame).is_some_and(|b| u32::from(b.width) * u32::from(b.height) > BIG) {
+                big.extend(site(&sites, &sites_of, bank, &p).map(|(i, at)| (key, i, at, inactive)));
             }
         }
-        big.sort_by_key(|&((frame, ..), ..)| bank.frame(frame).map(|b| std::cmp::Reverse(u32::from(b.width) * u32::from(b.height))));
+        big.sort_by_key(|&((frame, ..), _, _, inactive)| {
+            (inactive, bank.frame(frame).map(|b| std::cmp::Reverse(u32::from(b.width) * u32::from(b.height))))
+        });
         let big_keys: Vec<Key> = big.iter().map(|b| b.0).collect();
-        let places: HashMap<Key, usize> = big_keys.iter().enumerate().map(|(n, &k)| (k, n)).collect();
 
         let key_entries: Vec<_> = big
             .iter()
-            .filter_map(|&((frame, x, y), si, _)| {
+            .filter_map(|&((frame, x, y), si, _, _)| {
                 let info = bank.frame(frame)?;
                 let ls = &sites[si];
                 let flags = u8::from(ls.kind == SpriteKind::Element)
@@ -508,48 +545,53 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let cache = cache_key.and_then(FacingCache::open).map(Arc::new);
         let all_cached = cache.as_ref().is_some_and(|c| big_keys.iter().all(|&k| c.has(k)));
         let sites = Arc::new(sites);
-        let (ahead, recorder) = if all_cached {
-            (None, None)
+        let (ahead, places, recorder) = if all_cached {
+            (None, HashMap::new(), None)
         } else {
+            // Cold miss: build all sites in parallel now so first frames do not build them serially.
+            let errs: Vec<anyhow::Error> = spread_out(sites.len(), |i| sites[i].get(&old, bank, &ground).err());
+            if let Some(err) = errs.into_iter().next() {
+                return Err(err);
+            }
             let had_partial = cache.is_some();
             let recorder = cache_key.filter(|_| !big_keys.is_empty()).map(|key| {
-                Arc::new(FacingRecorder {
-                    key,
-                    keys: big_keys.clone(),
-                    slots: (0..big_keys.len()).map(|_| Mutex::new(None)).collect(),
-                    done: AtomicUsize::new(0),
-                    started: AtomicBool::new(false),
-                    had_partial,
-                    writer: Mutex::new(None),
-                })
+                Arc::new(FacingRecorder::new(key, big_keys.clone(), had_partial))
             });
-            let (sites_bg, old_bg, ground_bg, bank_bg, rec_bg, cache_bg) = (
-                Arc::clone(&sites),
-                Arc::clone(&old),
-                Arc::clone(&ground),
-                bank.clone(),
-                recorder.clone(),
-                cache.clone(),
-            );
-            let ahead = Ahead::new(big.len(), move |n| {
-                let (key, si, at) = big[n];
-                if let Some(c) = &cache_bg
-                    && let (Some(Ok(a)), Some(Ok(b))) = (c.get(key, 0), c.get(key, 1))
+            // Pre-seed recorder from any partial cache so `Ahead` only computes missing frames.
+            let mut missing = Vec::new();
+            for (slot_idx, &(key, si, at, _)) in big.iter().enumerate() {
+                if let Some(c) = &cache
+                    && let Some(Ok(encoded)) = c.get_encoded(key)
                 {
-                    let imgs = Arc::new(a.zip(b).map(|(a, b)| [a, b]));
-                    if let Some(rec) = &rec_bg {
-                        rec.record(n, Arc::clone(&imgs));
+                    if let Some(rec) = &recorder {
+                        rec.record_encoded(slot_idx, encoded);
                     }
-                    return Ok(imgs);
+                    continue;
                 }
-                let s = sites_bg[si].get(&old_bg, &bank_bg, &ground_bg)?;
-                let imgs = Arc::new(s.make(&bank_bg, at, key.0)?);
-                if let Some(rec) = &rec_bg {
-                    rec.record(n, Arc::clone(&imgs));
-                }
-                Ok(imgs)
-            });
-            (Some(ahead), recorder)
+                missing.push((slot_idx, key, si, at));
+            }
+            let places: HashMap<Key, usize> = missing.iter().enumerate().map(|(n, &(_, k, ..))| (k, n)).collect();
+            let ahead = if missing.is_empty() {
+                None
+            } else {
+                let (sites_bg, old_bg, ground_bg, bank_bg, rec_bg) = (
+                    Arc::clone(&sites),
+                    Arc::clone(&old),
+                    Arc::clone(&ground),
+                    bank.clone(),
+                    recorder.clone(),
+                );
+                Some(Ahead::new(missing.len(), move |n| {
+                    let (slot_idx, key, si, at) = missing[n];
+                    let s = sites_bg[si].get(&old_bg, &bank_bg, &ground_bg)?;
+                    let imgs = Arc::new(s.make(&bank_bg, at, key.0)?);
+                    if let Some(rec) = &rec_bg {
+                        rec.record_raw(slot_idx, Arc::clone(&imgs));
+                    }
+                    Ok(imgs)
+                }))
+            };
+            (ahead, places, recorder)
         };
         Ok(Facings {
             sites,
@@ -558,11 +600,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             sites_of,
             made: RefCell::default(),
             cache,
-            big_keys,
             big: places,
             ahead,
             recorder,
-            preupload_next: Cell::new(0),
         })
     }
 
@@ -581,80 +621,6 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         canvas.copy(tex, None, cam.rect(p.x as f32, p.y as f32, tex.width() as f32 * k, tex.height() as f32 * k))?;
         profile::copies(1);
         Ok(true)
-    }
-
-    /// Pre-upload one large ready facing texture (>= 16k original px, e.g. building walls) on an idle frame.
-    pub(super) fn preupload_facing(&self, facings: &Facings<'tc>, zoom: f32) -> Result<()> {
-        const HUGE: u32 = 16_000;
-        let level = usize::from(zoom <= 1.);
-        let total = facings.big_keys.len();
-        if total == 0 {
-            return Ok(());
-        }
-        let start = facings.preupload_next.get() % total;
-        for step in 0..total {
-            let n = (start + step) % total;
-            let key = facings.big_keys[n];
-            if self.bank.frame(key.0).is_none_or(|b| u32::from(b.width) * u32::from(b.height) < HUGE) {
-                continue;
-            }
-            let needs = {
-                let made = facings.made.borrow();
-                match made.get(&key) {
-                    Some(None) => false,
-                    Some(Some(m)) => m.tex[level].is_none(),
-                    None => true,
-                }
-            };
-            if !needs {
-                continue;
-            }
-            if let Some(cache) = &facings.cache
-                && let Some(Ok(opt)) = cache.get(key, level)
-            {
-                let mut made = facings.made.borrow_mut();
-                match opt {
-                    None => { made.insert(key, None); }
-                    Some(img) => {
-                        let tex = self.texture(&img)?;
-                        let entry = made.entry(key).or_insert_with(|| Some(Made { tex: [None, None], img: [None, None] })).as_mut().unwrap();
-                        entry.tex[level] = Some(tex);
-                    }
-                }
-                facings.preupload_next.set((n + 1) % total);
-                return Ok(());
-            }
-            let pending_img = facings.made.borrow_mut().get_mut(&key).and_then(|o| o.as_mut()).and_then(|m| m.img[level].take());
-            if let Some(img) = pending_img {
-                let tex = self.texture(&img)?;
-                if let Some(Some(m)) = facings.made.borrow_mut().get_mut(&key) {
-                    m.tex[level] = Some(tex);
-                }
-                facings.preupload_next.set((n + 1) % total);
-                return Ok(());
-            }
-            if let Some(ahead) = &facings.ahead
-                && let Some(res) = ahead.try_take_ready(n)
-            {
-                let pair = res?;
-                let mut entry = pair.as_ref().as_ref().map(|[a, b]| Made {
-                    tex: [None, None],
-                    img: [
-                        Some(Image { w: a.w, h: a.h, rgba: a.rgba.clone() }),
-                        Some(Image { w: b.w, h: b.h, rgba: b.rgba.clone() }),
-                    ],
-                });
-                if let Some(m) = entry.as_mut()
-                    && let Some(img) = m.img[level].take()
-                {
-                    m.tex[level] = Some(self.texture(&img)?);
-                }
-                facings.made.borrow_mut().insert(key, entry);
-                facings.preupload_next.set((n + 1) % total);
-                return Ok(());
-            }
-        }
-        Ok(())
     }
 
     fn prepare_facing(&self, facings: &Facings<'tc>, p: &Placement, level: usize) -> Result<()> {
@@ -680,20 +646,33 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 made.remove(&key);
             }
         }
-        // Try warm disk cache first (reads only the needed zoom level).
-        if let Some(cache) = &facings.cache
-            && let Some(Ok(opt)) = cache.get(key, level)
-        {
-            let entry = match opt {
-                None => None,
-                Some(img) => {
-                    let mut tex = [None, None];
-                    tex[level] = Some(self.texture(&img)?);
-                    Some(Made { tex, img: [None, None] })
+        let is_huge = self.bank.frame(key.0).is_some_and(|b| u32::from(b.width) * u32::from(b.height) >= HUGE);
+        // Try warm disk cache first.
+        if let Some(cache) = &facings.cache {
+            if is_huge {
+                if let Some(Ok(opt)) = cache.get(key, level) {
+                    let entry = match opt {
+                        None => None,
+                        Some(img) => {
+                            let mut tex = [None, None];
+                            tex[level] = Some(self.texture(&img)?);
+                            Some(Made { tex, img: [None, None] })
+                        }
+                    };
+                    facings.made.borrow_mut().insert(key, entry);
+                    return Ok(());
                 }
-            };
-            facings.made.borrow_mut().insert(key, entry);
-            return Ok(());
+            } else if let (Some(Ok(a)), Some(Ok(b))) = (cache.get(key, 0), cache.get(key, 1)) {
+                let entry = match (a, b) {
+                    (Some(full), Some(half)) => Some(Made {
+                        tex: [Some(self.texture(&full)?), Some(self.texture(&half)?)],
+                        img: [None, None],
+                    }),
+                    _ => None,
+                };
+                facings.made.borrow_mut().insert(key, entry);
+                return Ok(());
+            }
         }
         // Otherwise take from Ahead or compute lazily.
         let make = || {
@@ -708,22 +687,20 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             .and_then(|&n| facings.ahead.as_ref()?.take(n))
             .or_else(make)
             .transpose()?;
-        let entry = match made.and_then(|arc| match Arc::try_unwrap(arc) {
-            Ok(opt) => opt,
-            Err(arc) => arc.as_ref().as_ref().map(|[a, b]| [
-                Image { w: a.w, h: a.h, rgba: a.rgba.clone() },
-                Image { w: b.w, h: b.h, rgba: b.rgba.clone() },
-            ]),
-        }) {
+        let entry = match made.as_deref().and_then(Option::as_ref) {
             None => None,
-            Some([full, half]) => {
-                let mut imgs = [Some(full), Some(half)];
+            Some([full, half]) if is_huge => {
                 let mut tex = [None, None];
-                if let Some(img) = imgs[level].take() {
-                    tex[level] = Some(self.texture(&img)?);
-                }
+                tex[level] = Some(self.texture(if level == 0 { full } else { half })?);
+                let mut imgs = [None, None];
+                let other = if level == 0 { half } else { full };
+                imgs[1 - level] = Some(Image { w: other.w, h: other.h, rgba: other.rgba.clone() });
                 Some(Made { tex, img: imgs })
             }
+            Some([full, half]) => Some(Made {
+                tex: [Some(self.texture(full)?), Some(self.texture(half)?)],
+                img: [None, None],
+            }),
         };
         facings.made.borrow_mut().insert(key, entry);
         Ok(())

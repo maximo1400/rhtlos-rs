@@ -379,14 +379,6 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Ok(t)
     }
 
-    /// Pre-upload one ready town facing on an idle frame so panning does not stall.
-    pub(super) fn preupload_remade_facing(&self, zoom: f32) -> Result<()> {
-        if let Some(facings) = self.remade.as_ref().and_then(|r| r.ground.as_ref()).and_then(|g| g.facings.as_ref()) {
-            self.preupload_facing(facings, zoom)?;
-        }
-        Ok(())
-    }
-
     /// Draw a placed frame's new picture. `false`: it has none.
     pub(super) fn draw_remade<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera, tick: u64) -> Result<bool> {
         let Some(remade) = &self.remade else { return Ok(false) };

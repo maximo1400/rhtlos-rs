@@ -1319,14 +1319,14 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         self.draw_with(canvas, scene, cam, tick, opts, &mut |_, _| Ok(()))
     }
 
-    /// Make the textures of the tiles in view, and on idle frames advance one strip of an off-screen tile.
-    /// Returns `true` if a visible remade tile was uploaded on this frame.
-    fn prepare_tiles(&mut self, img: &Image565, cam: &Camera, view: (u32, u32), visible: impl Fn(&FRect) -> bool) -> Result<bool> {
+    /// Make the textures of the tiles in view, and on idle frames pre-upload one off-screen tile.
+    fn prepare_tiles(&mut self, img: &Image565, cam: &Camera, view: (u32, u32), visible: impl Fn(&FRect) -> bool) -> Result<()> {
         let seen = |r: &FRect| visible(&cam.rect(r.x, r.y, r.w, r.h));
         if let Some(mut tiles) = self.remade.as_mut().and_then(|r| r.tiles.take()) {
-            let did_visible = tiles.prepare(self, cam, view, seen);
+            let res = tiles.prepare(self, cam, view, seen);
             self.remade.as_mut().expect("just seen").tiles = Some(tiles);
-            return did_visible;
+            res?;
+            return Ok(());
         }
         let mut more = true;
         for tile in self.tiles.iter_mut().filter(|t| t.tex.is_none()) {
@@ -1334,7 +1334,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 tile.tex = Some(backdrop_texture(self.creator, img, tile.world, self.filter)?);
             }
         }
-        Ok(false)
+        Ok(())
     }
 
     /// [`Self::draw`], with `after` called right after each character is drawn, for the marks over his head.
@@ -1365,7 +1365,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
             hd.poll(self.creator, self.filter, 2, false);
         }
-        let did_visible_tile = self.prepare_tiles(&scene.backdrop, cam, (vw, vh), visible)?;
+        self.prepare_tiles(&scene.backdrop, cam, (vw, vh), visible)?;
         if !hd_on && let Some(tiles) = self.remade.as_ref().and_then(|r| r.tiles.as_ref()) {
             for (i, &r) in tiles.world(cam.zoom).iter().enumerate() {
                 let p0 = cam.to_screen(r.x, r.y);
@@ -1393,9 +1393,6 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                     profile::copies(1);
                 }
             }
-        }
-        if !did_visible_tile {
-            self.preupload_remade_facing(cam.zoom)?;
         }
         // Who waits off the map (reinforcements, carts to come) stays unseen: the original's view
         // never leaves the map, ours does ([`Camera::clamp`]) **[eng]**.
