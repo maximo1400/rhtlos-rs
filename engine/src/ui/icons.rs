@@ -28,7 +28,8 @@ macro_rules! sheets {
     };
 }
 
-static SHEETS: [Sheet; 14] = sheets!["cards" "actions" "hud" "leaves" "seals" "cursors" "signs" "map" "films" "marks" "menu" "scenes" "figures" "heads"];
+// In-mission HUD and scroll sheets first (largest early so it finishes before mission start); menu/map follow.
+static SHEETS: [Sheet; 14] = sheets!["hud" "actions" "scenes" "heads" "cursors" "marks" "signs" "figures" "cards" "leaves" "seals" "map" "films" "menu"];
 
 /// A picture's sheet, its place there and the size of the original.
 #[derive(Clone, Copy)]
