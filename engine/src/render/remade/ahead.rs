@@ -10,6 +10,10 @@ thread_local! {
     static IN_WORKER: Cell<bool> = const { Cell::new(false) };
 }
 
+pub(super) fn in_worker() -> bool {
+    IN_WORKER.get()
+}
+
 /// Half of the computer.
 pub(super) fn threads() -> usize {
     (std::thread::available_parallelism().map_or(1, usize::from) / 2).clamp(2, 8)

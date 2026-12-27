@@ -20,6 +20,10 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
 - Done (2026-12-26): Guisbourne, 5472 frames (`tools/art/guisbourne`; packed with `tools/art/pack_fig.py`, checked with
   `worst.py`, put into the game's folder with `install.py`). Legs of animations 156, 158 and 164 are off by some pixels.
 - Towns painted at twice the size: Derby, York, Lincoln, Leicester and Nottingham: all done.
+  Of what lies over them as sprites, 18 closed buildings are painted (`engine/art/remade/closed`). Open: York's church (`Patch01`) is the other
+  way round, its sprite shows the room OPEN, and the painter delivered the closed church again; it stays the original's. Not painted yet
+  either, by how much they stand out: Lincoln `Patch05` (open keep, too large for one crop), Leicester `Patch04` and `05`, Lincoln `Patch09`
+  (open stairs), Nottingham `prison`, Lincoln `Patch04` and `01`, Derby `Patch04`, Nottingham `patch_herse`, York `Patch02`.
 - Waiting (the computer was overloaded): trees of the towns, third try (branch `remake-town-trees-3`).
 - Checked (2026-12-25) with the finished HD pack: upscaled characters sit well on the remade ground of Sherwood and the
   crossroads. It showed the leaf piles and pits cut straight at their frame; fixed.

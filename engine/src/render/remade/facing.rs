@@ -1,11 +1,12 @@
 //! Sprites that lie on a painted town **[eng]**: walls and roofs in front of rooms, doors, drawbridges, candles, fires
 //! and moving water. The original cut them from its own picture of the town, often with a rim or a whole square of it [data]. Where they
 //! still show just that, the painting is drawn; what is theirs comes from the HD pack if there is one, whatever its
-//! options say, and fades into the painting.
+//! options say, and fades into the painting. Some buildings are painted closed, too (`closed.rs`).
 
 use super::ahead::{Ahead, for_all, lock, spread_out};
 use super::cache::{CacheKey, EncodedLevel, FacingCache, facing_key};
-use super::ground::GroundSource;
+use super::closed::{self, Closed};
+use super::ground::{GroundSource, Rgb};
 use super::relight::{blur, stretched};
 use super::{Image, Picture, calm, is_checkered, moving};
 use crate::formats::backdrop::Image565;
@@ -37,7 +38,8 @@ const WHEEL: &str = "Leicester - riviere_b3";
 
 /// The ground around one sprite, old and new.
 struct Site {
-    #[allow(dead_code)]
+    /// Its town.
+    town: &'static str,
     at: (i32, i32),
     size: (usize, usize),
     old: Vec<[u8; 3]>,
@@ -53,6 +55,7 @@ struct Site {
 
 /// Lightweight site descriptor; the full [`Site`] (ground cuts, water mean, exact masks) is built on first use.
 struct LazySite {
+    town: &'static str,
     at: (i32, i32),
     size: (usize, usize),
     name: String,
@@ -113,6 +116,7 @@ impl LazySite {
             covered.into_iter().map(|n| all == 1 || n < all).collect()
         };
         let built = Site {
+            town: self.town,
             at: (l, t),
             size,
             old: old_px,
@@ -319,9 +323,17 @@ impl Site {
         let full = match &self.water {
             Some(mean) => self.ripples(at, w, &px, mean),
             None if self.smoke => self.veil(at, w, &px),
-            None => self.picture(at, w, &px, &doubled(bank, frame, w, &px)),
+            None => {
+                let closed = self.closed(at, (w, h)).map(|c| c.painted(bank, w, &px)).transpose()?;
+                self.picture(at, w, &px, &doubled(bank, frame, w, &px), closed.as_ref())
+            }
         };
         Ok(Some(full.images()))
+    }
+
+    /// The painting of this frame, if it is a closed building that has one.
+    fn closed(&self, at: (usize, usize), (w, h): (usize, usize)) -> Option<&'static Closed> {
+        closed::find(self.town, (self.at.0 + at.0 as i32, self.at.1 + at.1 as i32), (w as u16, h as u16))
     }
 
     /// Water `px`: the painting's own, on it the rings and ripples that move in the frame, and what lies in all of them
@@ -405,8 +417,26 @@ impl Site {
         Picture { w: w2, h: h2, px: px.collect() }
     }
 
-    /// `art` at twice the size of the sprite `px`, on the painting. `x`, `y`: where in the site it is.
-    fn picture(&self, (x, y): (usize, usize), w: usize, px: &[u16], art: &[[u8; 4]]) -> Picture {
+    /// The painting `closed` where the sprite shows its `own`, the ground's elsewhere. `edge`: its blurred outline.
+    fn painted(&self, (x, y): (usize, usize), w: usize, own: &[f32], edge: &[f32], closed: &Rgb) -> Picture {
+        let w2 = 2 * w;
+        let (mut share, mut px) = (Vec::new(), Vec::with_capacity(edge.len()));
+        for (v, edge) in edge.chunks_exact(w2).enumerate() {
+            stretched::<2>(own, w, v, &mut share);
+            let ground = &self.new[(2 * y + v) * 2 * self.size.0 + 2 * x..][..w2];
+            let closed = &closed.px[v * closed.w..][..w2];
+            px.extend((0..w2).map(|u| {
+                let (a, k) = (opacity(edge[u]), share[u]);
+                let colour = |c: usize| a * (f32::from(ground[u][c]) * (1. - k) + f32::from(closed[u][c]) * k);
+                [colour(0), colour(1), colour(2), a * 255.]
+            }));
+        }
+        Picture { w: w2, h: edge.len() / w2, px }
+    }
+
+    /// `art` at twice the size of the sprite `px`, on the painting. `x`, `y`: where in the site it is. Of `art` only the
+    /// outline counts if the sprite itself is painted: `closed`.
+    fn picture(&self, (x, y): (usize, usize), w: usize, px: &[u16], art: &[[u8; 4]], closed: Option<&Rgb>) -> Picture {
         let h = px.len() / w;
         let (w2, h2) = (2 * w, 2 * h);
         let here: Vec<f32> = px.iter().map(|&c| f32::from(u8::from(!clear(c)))).collect();
@@ -427,6 +457,9 @@ impl Site {
         }
         let solid: Vec<f32> = art.iter().map(|p| f32::from(u8::from(p[3] > 0))).collect();
         let edge = blur(&solid, w2, 0.7);
+        if let Some(closed) = closed {
+            return self.painted((x, y), w, &own, &edge, closed);
+        }
         let room = blur(&solid, w2, 2.5);
         let mut wide: [Vec<f32>; 3] = Default::default();
         for_all(wide.iter_mut().enumerate().collect(), |(c, wide)| {
@@ -474,7 +507,7 @@ impl Site {
 
 impl<'tc, C> SceneRenderer<'tc, C> {
     /// Remember the ground under everything in this town that `skip` does not name. `ground` is twice the size of the old.
-    pub(super) fn find_facings(&self, scene: &Scene, ground: Arc<GroundSource>, skip: impl Fn(u32) -> bool) -> Result<Facings<'tc>> {
+    pub(super) fn find_facings(&self, scene: &Scene, town: &'static str, ground: Arc<GroundSource>, skip: impl Fn(u32) -> bool) -> Result<Facings<'tc>> {
         let old = Arc::clone(&scene.backdrop);
         let bank = self.bank;
         fn frames(object: &RhsObject) -> Vec<&RhsFrame> {
@@ -503,6 +536,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 placed.push((f.bank_frame, origin.0 + i32::from(f.x), origin.1 + i32::from(f.y)));
             }
             sites.push(LazySite {
+                town,
                 at: (l, t),
                 size: ((r - l) as usize, (b - t) as usize),
                 name: object.name.clone(),
@@ -538,7 +572,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                     | (u8::from(ls.name == WHEEL) << 1)
                     | (u8::from(ls.name.contains("fumee")) << 2)
                     | (u8::from(ls.name.to_lowercase().contains("patch")) << 3);
-                Some((frame, x, y, info.width, info.height, info.offset, info.size, info.palette, flags))
+                // Another painting of it is another picture.
+                let art = closed::find(town, (x, y), (info.width, info.height)).map_or(0, |c| crc32fast::hash(c.jpeg));
+                Some((frame, x, y, info.width, info.height, info.offset, info.size, info.palette, flags, art))
             })
             .collect();
         let cache_key = ground.cache_key().and_then(|gk| facing_key(gk, &key_entries));
@@ -719,14 +755,14 @@ mod tests {
     #[test]
     fn only_what_is_not_ground_covers_the_painting() {
         let n = 40;
-        let site = Site { at: (0, 0), size: (n, n), old: vec![[80; 3]; n * n], new: vec![[90, 90, 90, 255]; 4 * n * n], water: None, smoke: false, exact: Vec::new() };
+        let site = Site { town: "", at: (0, 0), size: (n, n), old: vec![[80; 3]; n * n], new: vec![[90, 90, 90, 255]; 4 * n * n], water: None, smoke: false, exact: Vec::new() };
         let px: Vec<u16> = (0..n * n).map(|i| match (i % n, i / n) {
             (10..30, 10..30) => rgb565(200, 40, 40),
             (0..5, _) => KEY_TRANSPARENT,
             _ => rgb565(80, 80, 80),
         }).collect();
         let art: Vec<_> = (0..4 * n * n).map(|i| sprite_pixel_rgba(px[i / (2 * n) / 2 * n + i % (2 * n) / 2])).collect();
-        let made = site.picture((0, 0), n, &px, &art);
+        let made = site.picture((0, 0), n, &px, &art, None);
         let at = |x: usize, y: usize| made.px[2 * y * made.w + 2 * x].map(f32::round);
         assert_eq!(at(35, 20), [90., 90., 90., 255.]);
         assert_eq!(at(1, 20)[3], 0.);
@@ -741,10 +777,23 @@ mod tests {
         let px: Vec<u16> = (0..n * n).map(|i| if i % n < 20 { rgb565(16, 16, 16) } else { rgb565(24, 24, 24) }).collect();
         let art: Vec<_> = (0..4 * n * n).map(|i| sprite_pixel_rgba(px[i / (2 * n) / 2 * n + i % (2 * n) / 2])).collect();
         let old = vec![rgb565_to_rgb888(rgb565(16, 16, 16)); n * n];
-        let site = Site { at: (0, 0), size: (n, n), old, new: vec![[90, 40, 0, 255]; 4 * n * n], water: None, smoke: false, exact: vec![true; n * n] };
-        let made = site.picture((0, 0), n, &px, &art);
+        let site = Site { town: "", at: (0, 0), size: (n, n), old, new: vec![[90, 40, 0, 255]; 4 * n * n], water: None, smoke: false, exact: vec![true; n * n] };
+        let made = site.picture((0, 0), n, &px, &art, None);
         let at = |x: usize| made.px[2 * 20 * made.w + 2 * x][0];
         assert!((at(5) - 90.).abs() < 1. && (at(32) - 24.).abs() < 3., "{} {}", at(5), at(32));
+    }
+
+    /// A closed building that is painted shows its painting, and the ground's where the sprite repeats the ground.
+    #[test]
+    fn a_painted_building_covers_only_its_own() {
+        let n = 40;
+        let site = Site { town: "", at: (0, 0), size: (n, n), old: vec![rgb565_to_rgb888(rgb565(80, 80, 80)); n * n], new: vec![[90, 90, 90, 255]; 4 * n * n], water: None, smoke: false, exact: vec![true; n * n] };
+        let px: Vec<u16> = (0..n * n).map(|i| match i % n { 0..5 => KEY_TRANSPARENT, 5..20 => rgb565(80, 80, 80), _ => rgb565(200, 40, 40) }).collect();
+        let art: Vec<_> = (0..4 * n * n).map(|i| sprite_pixel_rgba(px[i / (2 * n) / 2 * n + i % (2 * n) / 2])).collect();
+        let closed = Rgb { w: 2 * n, h: 2 * n, px: vec![[10, 150, 30, 255]; 4 * n * n] };
+        let made = site.picture((0, 0), n, &px, &art, Some(&closed));
+        let at = |x: usize| made.px[2 * 20 * made.w + 2 * x].map(f32::round);
+        assert_eq!((at(1)[3], at(12), at(32)), (0., [90., 90., 90., 255.], [10., 150., 30., 255.]));
     }
 
     /// Still water is the painting alone; a ring on it and a floe that only the frames have are as strong as in the original.
@@ -754,7 +803,7 @@ mod tests {
         let [low, mid, high] = [80, 100, 120].map(|v| rgb565_to_rgb888(rgb565(v, v, v)));
         let row = |i: usize| i / n;
         let mean: Vec<_> = (0..n * n).map(|i| match row(i) { 8..12 => mid, 14..18 => high, _ => low }).collect();
-        let site = Site { at: (0, 0), size: (n, n), old: vec![low; n * n], new: vec![[60, 90, 100, 255]; 4 * n * n], water: None, smoke: false, exact: Vec::new() };
+        let site = Site { town: "", at: (0, 0), size: (n, n), old: vec![low; n * n], new: vec![[60, 90, 100, 255]; 4 * n * n], water: None, smoke: false, exact: Vec::new() };
         let px: Vec<u16> = (0..n * n).map(|i| match (i % n, row(i)) {
             (0, _) => KEY_TRANSPARENT,
             (_, 8..12 | 14..18) => rgb565(120, 120, 120),
@@ -776,7 +825,7 @@ mod tests {
         let marks = |i: usize, low: u8, high: u8| if (i / n + i % n) % 4 < 2 { low } else { high };
         let old: Vec<_> = (0..n * n).map(|i| [marks(i, 41, 121); 3]).collect();
         let new = (0..4 * n * n).map(|i| { let v = marks(i / (2 * n) / 2 * n + i % (2 * n) / 2, 60, 100); [v, v, v, 255] }).collect();
-        let site = Site { at: (0, 0), size: (n, n), old: old.clone(), new, water: None, smoke: true, exact: Vec::new() };
+        let site = Site { town: "", at: (0, 0), size: (n, n), old: old.clone(), new, water: None, smoke: true, exact: Vec::new() };
         let px: Vec<u16> = (0..n * n).map(|i| {
             let v = if i % n < 20 { old[i][0] } else { old[i][0] / 2 + 80 };
             rgb565(v, v, v)

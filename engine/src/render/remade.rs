@@ -9,6 +9,7 @@
 mod ahead;
 mod cache;
 mod calm;
+mod closed;
 mod facing;
 mod ground;
 pub(super) mod moving;

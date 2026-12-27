@@ -20,8 +20,8 @@ const GROUND_MAGIC: &[u8; 8] = b"RHGRND04";
 const FACING_MAGIC: &[u8; 8] = b"RHFAC002";
 /// Bump whenever `relight.rs` or `ground.rs` changes pixel output.
 const GROUND_VERSION: u32 = 4;
-/// Bump whenever `facing.rs` changes pixel output.
-const FACING_VERSION: u32 = 2;
+/// Bump whenever `facing.rs` or `closed.rs` changes pixel output.
+const FACING_VERSION: u32 = 3;
 /// Total disk budget for cached grounds and facings (512 MiB).
 const CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 const TMP_STALE_SECS: u64 = 60;
@@ -158,7 +158,7 @@ pub(super) fn ground_key(
 /// Key for a mission's town facings; returns `None` when an HD character pack is present so pack edits stay live.
 pub(super) fn facing_key(
     ground_key: CacheKey,
-    entries: &[(u32, i32, i32, u16, u16, u32, u32, u16, u8)],
+    entries: &[(u32, i32, i32, u16, u16, u32, u32, u16, u8, u32)],
 ) -> Option<CacheKey> {
     if crate::hdpack::default_root().is_some_and(|r| r.join("Characters").is_dir()) {
         return None;
@@ -166,7 +166,7 @@ pub(super) fn facing_key(
     let mut k = KeyBuilder::new(FACING_VERSION);
     k.bytes(&ground_key);
     k.u32(entries.len() as u32);
-    for &(frame, x, y, w, h, off, sz, pal, flags) in entries {
+    for &(frame, x, y, w, h, off, sz, pal, flags, art) in entries {
         k.u32(frame);
         k.i32(x);
         k.i32(y);
@@ -174,6 +174,7 @@ pub(super) fn facing_key(
         k.u32(off);
         k.u32(sz);
         k.u32((u32::from(pal) << 8) | u32::from(flags));
+        k.u32(art);
     }
     Some(k.finish())
 }

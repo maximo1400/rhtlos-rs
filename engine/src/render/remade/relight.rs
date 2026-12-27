@@ -3,7 +3,7 @@
 //! painting gets the same change. Haze so takes contrast away and does not merely brighten. Where the original shows
 //! something else in this light, a lamp lit or a door open, the difference that is left is laid over the painting.
 
-use super::ahead::{lock, threads, wide};
+use super::ahead::{in_worker, lock, threads, wide};
 use super::ground::Rgb;
 use crate::formats::backdrop::Image565;
 use crate::formats::rgb565_to_rgb888;
@@ -466,7 +466,7 @@ pub(super) fn relight_all(day: &Image565, other: &Image565, mut painted: Rgb) ->
     let spans = span_count(w);
     let total = spans * num_bands;
     let next = AtomicUsize::new(0);
-    let workers = threads().min(total.max(1));
+    let workers = if in_worker() { 1 } else { threads().min(total.max(1)) };
 
     let run = || {
         let mut s = SpanScratch::default();

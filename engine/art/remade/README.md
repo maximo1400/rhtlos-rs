@@ -89,6 +89,14 @@ All pictures in `ground/` have a restart marker every 32 rows of blocks (Pillow:
 To add a town: `ground/NAME.jpg` at exactly twice the map's size, a line in `TOWNS` (`ground.rs`) and a mission per light in `IN_TOWN`
 of its tests, and in `SEEN` (`facing.rs`). Then look at every patch open and closed (`rhshots OUT MISSION@X,Y --remade --patch N`) and at the whole map in each light.
 
+## Closed buildings
+
+`closed/TOWN-NAME.jpg`: a sprite that hides a room (`Patch02`, `eglise`), painted by GPT Astra over the original's day, at twice its size (rounded up to an
+even number of the original's pixels). Fitted and toned as the tiles of the ground are (`register` with 40, `tone`), so tiles and edges run on in
+the ground's painting; only the church's gable is as it came, because the ground has it so, too. Beyond the sprite's outline the picture is flat, to save room.
+The engine cuts it out with the sprite and lights it (`src/render/remade/closed.rs`). To add one: the picture and a line in `CLOSED`, with the
+sprite's place, size and bank frame by day (`rhshots --map` lists them).
+
 ## Running water
 
 `water/` lets the streams of `Croisement03` and `Sherwood` run (`src/render/remade/water.rs`; the other two maps have none).

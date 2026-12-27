@@ -785,7 +785,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         // Without it, the original's.
         let stream = self.load_water(scene, name, levels, dir).map_err(|e| eprintln!("warning: remade water: {e:#}")).ok().flatten();
         let source = Arc::new(GroundSource::new(Arc::clone(&full), cache_key, writer));
-        let facings = town.map(|_| self.find_facings(scene, Arc::clone(&source), |f| pickups::has(f) || pieces.iter().any(|p| p.frames.contains(&f)))).transpose()?;
+        let facings = town.map(|t| self.find_facings(scene, t.0, Arc::clone(&source), |f| pickups::has(f) || pieces.iter().any(|p| p.frames.contains(&f)))).transpose()?;
         let night = time == "night" && town.is_none();
         let ground = Ground { pieces, water, stream, night, facings };
         Ok(Some((ground, Tiles::from_levels(vec![full, Arc::new(half)], size))))
