@@ -1,0 +1,1 @@
+For people/paint.py: calibrate takes the darkest tones of skin, hand and rope from the brown cloth beside them where the outline is a pixel off (faces turn brown on the shaded side). tonefix.py leaves out the darkest part of those ramps.

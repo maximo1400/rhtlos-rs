@@ -22,6 +22,7 @@ def noise(p):
         b=[(c>>k)&1 for k in range(3)];w=np.prod([f[:,k] if b[k] else 1-f[:,k] for k in range(3)],0);o=o+w*LAT[tuple(((i[:,k]+b[k])%32) for k in range(3))]
     return o*2-1
 def u(v):return v/np.maximum(np.linalg.norm(v,axis=-1,keepdims=True),1e-9)
+RIM=float(os.getenv('RIM') or ((D/'rim.txt').read_text() if (D/'rim.txt').exists() else '.3'))   # darkness of the outline; measure with rims.py
 def tones(key,pad=0,dirs=range(16)):
     """per direction: tone 0..1 and material number (-1 outside)"""
     m=build(joints(z,key));V=np.array(m.v,float);names=sorted(set(m.m));F=[];T=[]
@@ -63,7 +64,7 @@ def tones(key,pad=0,dirs=range(16)):
         rag=.75+.5*LAT[(gy//Q)%32,(gx//Q)%32,d]
         thin=np.isin(TT,np.flatnonzero(kind=='blade'))
         tag=(maximum_filter(TT,3)!=minimum_filter(np.where(A,TT,99),3))&A
-        pr=np.isin(TT,np.flatnonzero((kind=='print')|(kind=='board')));I=I-occ*np.where(pr,.4,1)-np.where(pr,.2,.6)*jump-np.where(thin,.12,np.where(pr,.18,.5))*rim*rag-np.where(pr,.02,.14)*tag;out.append((I,TT,y0,x0))
+        pr=np.isin(TT,np.flatnonzero((kind=='print')|(kind=='board')));I=I-occ*np.where(pr,.4,1)-np.where(pr,.2,.6)*jump-np.where(thin,.12,np.where(pr,.36*RIM,RIM))*rim*rag-np.where(pr,.02,.14)*tag;out.append((I,TT,y0,x0))
     return out,names,W
 def ramp(n):
     q=np.array(C[n],float);x=np.linspace(0,1,33)[:,None];return q[0]+np.minimum(2*x,1)*(q[1]-q[0])+np.maximum(2*x-1,0)*(q[2]-q[1])
