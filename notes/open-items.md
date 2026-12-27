@@ -22,6 +22,10 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   creases; tones from the original's own pixels), `judge.py` (compares colours: ~0.33 good, 0.47 and more broken), `refit.py` (finds a pose
   again), `all.sh` (paints and packs), `side.py` (beside the original), `install.py`. The C++ helpers are built to `.so` next to them.
   Left to the original pictures: his animations 118-121, 127, 158-160, 178 and 179 (carried, curled up, bow and kneel).
+- Done (2026-12-27): Robin in town clothes, 7584 frames (`tools/art/robintown`), installed. Known weak: carried poses 118, 120, 127, 128; the
+  hooded archer's cloak (272-281) is packed but the engine never plays it (it belongs to the archery contest of H07).
+- Shape reference for every figure: `game/Manual.pdf` shows the original 3D figures at twice the sprites' size, heroes on PDF page 24,
+  soldiers on page 36. `tools/art/arms.py` finds arms again (hands on hips), `tools/art/heads.py` shows heads large beside the original.
 - Towns painted at twice the size: Derby, York, Lincoln, Leicester and Nottingham: all done.
   The 29 buildings that lie over them as sprites, closed or open, are painted, too (`engine/art/remade/closed`). Two small ones stay the
   original's or the HD pack's, York `Patch05` (63x93) and Lincoln `patch08` (25x65), as do doors, drawbridges, portcullises and winches.
