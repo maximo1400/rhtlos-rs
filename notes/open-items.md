@@ -28,6 +28,9 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   pictures: falls backwards 44, 49, 107, 110 and carried 118-121, 178, 179. Forest Robin's trailing foot in the run is corrected.
   The painter's outline was darker than the original's; its strength is now per figure in `rim.txt`, measured with `tools/art/rims.py`.
   Guisbourne is painted again with it.
+- Done (2026-12-27): forest Robin, second version (`tools/art/robin2`, painted with the shared painter; run `tonefix.py` after calibration),
+  installed. The first version's installed files are kept in the cache, `remake/robin/installed_v1`; `install.py` on it brings them back.
+  Wrong poses still to correct: 65:3, 72:7, 75:5, 75:11, 110:6.
 - Shape reference for every figure: `game/Manual.pdf` shows the original 3D figures at twice the sprites' size, heroes on PDF page 24,
   soldiers on page 36. `tools/art/arms.py` finds arms again (hands on hips), `tools/art/heads.py` shows heads large beside the original.
 - Towns painted at twice the size: Derby, York, Lincoln, Leicester and Nottingham: all done.
