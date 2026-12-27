@@ -183,7 +183,7 @@ polygons sit on lantern-lit ground and lit gateways and alleys (H05, H02) [data]
 
 Engine extra, not original parity: the player can play from higher up.
 
-- **Zoom range** (`main.rs`): `MIN_ZOOM = 0.3` .. `MAX_ZOOM = 3.0`, missions
+- **Zoom range** (`main.rs`): `MIN_ZOOM = 0.3` .. `MAX_ZOOM = 2.0` (the remade art's own size; it was 3.0 until 2026-12-26), missions
   start at `DEFAULT_ZOOM = 0.6` (`--zoom` overrides). `zoom_range` never lets the view zoom out
   further than the zoom at which the whole level fills `LEVEL_FIT_SHARE = 0.8` of the window on its
   tighter axis (a ~10 % border all round; capped at 1, so tiny levels never force a zoom-in).

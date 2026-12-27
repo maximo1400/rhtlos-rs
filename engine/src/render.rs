@@ -966,11 +966,15 @@ impl<'tc, C> SceneRenderer<'tc, C> {
 
     fn build(&self, key: FrameKey, masks: &[usize]) -> Option<FrameTex<'tc>> {
         if self.is_mended(key)
-            && let Some(frame) = remade::moving::doubled(self.bank, key.frame)
+            && let Some(mut frame) = remade::moving::doubled(self.bank, key.frame)
         {
+            remade::moving::free_shadow(key.frame, frame.0 as usize, &mut frame.2);
             return self.upload_frame::<2>(key, masks, frame);
         }
-        let frame = self.bank.decode_565(key.frame).map_err(|e| eprintln!("warning: frame {}: {e:#}", key.frame)).ok()?;
+        let mut frame = self.bank.decode_565(key.frame).map_err(|e| eprintln!("warning: frame {}: {e:#}", key.frame)).ok()?;
+        if self.is_mended(key) {
+            remade::moving::free_shadow(key.frame, frame.0 as usize, &mut frame.2);
+        }
         self.upload_frame::<1>(key, masks, frame)
     }
 
@@ -992,7 +996,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 occlusion::apply_mask_scaled::<SCALE>(&mut px, w as i32, h as i32, fx, fy, m, col);
             }
         }
-        let soft = lighting && key.transparent_shadows && key.style != Style::ElementHard;
+        let banner = self.is_mended(key) && remade::moving::has_wall(key.frame);
+        let soft = lighting && key.transparent_shadows && (key.style != Style::ElementHard || banner);
         let hard_shadow = (lighting && !soft).then(|| occlusion::shadow_color(self.mode));
         let mut rgba = Vec::with_capacity(px.len() * 4);
         let shade = ((occlusion::shadow_factor(self.mode, key.blipped) * 255 + 128) / 256) as u8;
@@ -1028,7 +1033,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
         }
         let mut shadow_size = (w, h);
-        if any_shadow && self.remade.is_some() && self.filter == ScaleMode::Linear && key.style == Style::Character {
+        if any_shadow && self.remade.is_some() && self.filter == ScaleMode::Linear && (key.style == Style::Character || banner) {
             let k = 2 / SCALE as usize;
             shadow = characters::smooth_shadow(&px, w as usize, k, shade);
             shadow_size = (w * k as u32, h * k as u32);

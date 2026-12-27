@@ -57,7 +57,7 @@ usage: rhviewer [MISSION] [options]
   MISSION / --mission M   start mission M directly (e.g. H01_Lin_VL; Data/Levels/<M>.rhm), skipping
                           the main menu (the briefing is still shown); without it the main menu opens
   --data DIR              game directory containing DATA/ (default ../game)
-  --zoom Z                initial zoom factor (default 0.6, range 0.3..3)
+  --zoom Z                initial zoom factor (default 0.6, range 0.3..2)
   --debug                 start with the debug keys enabled (F12 toggles them)
   --overlay               start with the debug overlay on (debug key F1)
   --colorblind            start with the colour-blind-safe gameplay palette (also in Options -> Accessibility)
@@ -120,7 +120,8 @@ const MIN_ZOOM: f32 = 0.3;
 /// level fitted (about 0.86 on the smaller levels at 1080p), which playtesting found too close.
 const LEVEL_FIT_SHARE: f32 = 0.8;
 const CLASSIC_MIN_ZOOM: f32 = 0.75;
-const MAX_ZOOM: f32 = 3.0;
+/// The remade art has two pixels to each of the map's: closer than this it is only blurred **[eng]**.
+const MAX_ZOOM: f32 = 2.0;
 /// Missions start zoomed out **[eng]** (still clamped to [`zoom_range`]).
 const DEFAULT_ZOOM: f32 = 0.6;
 const ZOOM_STEP: f32 = 1.12;

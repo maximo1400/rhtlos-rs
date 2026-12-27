@@ -53,6 +53,48 @@ pub(in crate::render) fn doubled(bank: &SpriteBank, frame: u32) -> Option<(u32, 
     hdpack::default_root().and_then(|root| hdcharacters::load(&root, bank, frame).ok())
 }
 
+/// The long banner of Nottingham's castle, by day, in fog and at night, and the three over the gate at the contest: left
+/// of the cloth they bring the wall it darkens, cut from the original's own picture of the town [data].
+const CASTLE_BANNER: [RangeInclusive<u32>; 3] = [4870..=4889, 13497..=13516, 16779..=16798];
+const GATE_BANNERS: RangeInclusive<u32> = 5533..=5552;
+
+pub(in crate::render) fn has_wall(frame: u32) -> bool {
+    GATE_BANNERS.contains(&frame) || CASTLE_BANNER.iter().any(|r| r.contains(&frame))
+}
+
+/// Turns that piece of wall into a shadow, which falls on whatever wall is there. `px`: the frame, `w` wide, at any size.
+pub(in crate::render) fn free_shadow(frame: u32, w: usize, px: &mut [u16]) {
+    if !has_wall(frame) || w == 0 {
+        return;
+    }
+    let h = px.len() / w;
+    let clear = |c: u16| matches!(c, KEY_TRANSPARENT | KEY_TRANSPARENT_ALT | KEY_SHADOW);
+    if !GATE_BANNERS.contains(&frame) {
+        // The shadow starts lower than the cloth, whose left edge hangs straight.
+        let (top, end) = (h / 10, h * 2 / 5);
+        let cloth = |x: &usize| (top..end).filter(|y| !clear(px[y * w + x])).count() * 5 >= (end - top) * 4;
+        let Some(edge) = (0..w).find(cloth) else { return };
+        for row in px.chunks_exact_mut(w) {
+            row[..edge].iter_mut().filter(|c| !clear(**c)).for_each(|c| *c = KEY_SHADOW);
+        }
+        return;
+    }
+    // Stone is brown, and what is around it is stone too. So are the lions' shades, on the second cloth.
+    let lions = |x: usize, y: usize| (48..62).contains(&(x * 100 / w)) && y * 100 < h * 53;
+    let stone = |c: u16| {
+        let [r, g, b] = rgb565_to_rgb888(c).map(i32::from);
+        !clear(c) && r + 4 >= g && g > b && (r - g) * 5 <= (g - b) * 8 + 40 && r.max(g) < 165
+    };
+    let reach = (w / 60).max(1);
+    let wall: Vec<bool> = (0..px.len()).map(|i| {
+        let (x, y) = (i % w, i / w);
+        let near = (y.saturating_sub(reach)..(y + reach + 1).min(h)).flat_map(|v| &px[v * w..][x.saturating_sub(reach)..(x + reach + 1).min(w)]);
+        let (all, stones) = near.filter(|c| !clear(**c)).fold((0, 0), |(a, s), &c| (a + 1, s + usize::from(stone(c))));
+        !clear(px[i]) && !lions(x, y) && stones * 2 > all
+    }).collect();
+    px.iter_mut().zip(wall).filter(|(_, wall)| *wall).for_each(|(c, _)| *c = KEY_SHADOW);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,6 +127,26 @@ mod tests {
             }
         }
         assert!(seen > 5000, "{seen}");
+    }
+
+    #[test]
+    fn the_wall_beside_a_banner_becomes_its_shadow() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
+        for frame in CASTLE_BANNER.into_iter().chain([GATE_BANNERS]).flatten() {
+            let (w, h, old) = bank.decode_565(frame).unwrap();
+            let (w, h) = (w as usize, h as usize);
+            let mut px = old.clone();
+            free_shadow(frame, w, &mut px);
+            let count = |rows: std::ops::Range<usize>, of: &dyn Fn(u16) -> bool| px[rows.start * w..rows.end * w].iter().filter(|c| of(**c)).count();
+            let (dark, solid) = (count(0..h, &|c| c == KEY_SHADOW), count(0..h, &|c| !matches!(c, KEY_TRANSPARENT | KEY_TRANSPARENT_ALT)));
+            assert!((solid / 5..solid * 3 / 5).contains(&dark), "{frame}: {dark} of {solid}");
+            if CASTLE_BANNER[0].contains(&frame) {
+                // The lions stay; by night they are not gold.
+                let gold = |c: u16| { let [r, g, b] = rgb565_to_rgb888(c); c != KEY_SHADOW && r > b.saturating_add(30) && g > b };
+                assert!(count(0..h / 2, &gold) > 200, "{frame}");
+            }
+        }
     }
 
     #[test]

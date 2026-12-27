@@ -1732,7 +1732,7 @@ impl Hud {
                 }
             }
         }
-        ui.text(font, &text, x + 22, r.y + (r.h - font.height as i32) / 2).map(drop)
+        ui.text(font, &text, x + 22, r.y + font.center_offset(r.h)).map(drop)
     }
 }
 
@@ -2128,6 +2128,26 @@ mod tests {
             pixels(&mut hud, &sys, RectI::new(400, 0, 224, 64))
         };
         assert_ne!(draw(false), draw(true));
+    }
+
+    #[test]
+    fn the_badge_s_word_is_in_its_middle() {
+        let Some((mut sys, _, mut hud)) = load("H01_Lin_VL", (1024, 768)) else { return };
+        hud.paused = true;
+        for new in [true, false] {
+            sys.set_remade(new);
+            let r = hud.paused_badge_rect(&sys);
+            let _ = pixels(&mut hud, &sys, r);
+            let r = hud.paused_badge_rect(&sys).shrink(5);
+            let px = pixels(&mut hud, &sys, r);
+            let lit = |x: i32, y: i32| px[((y * r.w + x) * 4) as usize] > 90;
+            let ys: Vec<i32> = (0..r.h).filter(|&y| (r.w / 3..r.w).any(|x| lit(x, y))).collect();
+            let xs: Vec<i32> = (0..r.w).filter(|&x| (0..r.h).any(|y| lit(x, y))).collect();
+            let gaps = |v: &[i32], n: i32| (v[0], n - 1 - v[v.len() - 1]);
+            let ((top, bottom), (left, right)) = (gaps(&ys, r.h), gaps(&xs, r.w));
+            // The original's letters stand lower in their line.
+            assert!((top - bottom).abs() <= if new { 1 } else { 4 } && (left - right).abs() <= 3, "{new}: {top} {bottom} {left} {right}");
+        }
     }
 
     #[test]
