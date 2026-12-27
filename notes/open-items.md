@@ -15,7 +15,7 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   `t3/prototype-original-archer-pipeline`, not merged; next would be a ladder climb, a sword exchange and a paired lift.
 - Done (2026-12-26): Robin remade as a 3D figure in all his moves, 7136 frames (`tools/art/robin`; the pack, 38 MB, lies in
   `<data_dir>/remade`, see `notes/rendering.md`; it is not part of the repository or a release yet). In work the same way:
-  Little John, the soldiers with shields (one figure, six colours), Robin in town clothes, Tuck, Marian, Will, Stuteley,
+  Little John, the soldiers with shields (one figure, six colours), Robin in town clothes, Marian, Stuteley,
   the archer and the crossbowman.
 - Done (2026-12-27): Guisbourne, second version, 5216 frames (`tools/art/guisbourne`). The first looked too cartoonish in the game: flat
   colours, and poses that only matched in outline. Way of working for every figure now, all in `tools/art`: `paint.py` (folds, grime, dark
@@ -24,6 +24,8 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   Left to the original pictures: his animations 118-121, 127, 158-160, 178 and 179 (carried, curled up, bow and kneel).
 - Done (2026-12-27): Robin in town clothes, 7584 frames (`tools/art/robintown`), installed. Known weak: carried poses 118, 120, 127, 128; the
   hooded archer's cloak (272-281) is packed but the engine never plays it (it belongs to the archery contest of H07).
+- Done (2026-12-27): Will Scarlet, 5984 frames (`tools/art/willscarlet`), installed. Left to the original pictures: movements 118-121,
+  127, 135-137, 170, 172, 178, 179, 220, 255, 256. Weak: in some low fight poses the shield is turned too upright (79:3, 41:3, 27:7).
 - Done (2026-12-27): Friar Tuck, 5056 frames (`tools/art/tuck`; run `tonefix.py` after any calibration), installed. Left to the original
   pictures: falls backwards 44, 49, 107, 110 and carried 118-121, 178, 179. Forest Robin's trailing foot in the run is corrected.
   The painter's outline was darker than the original's; its strength is now per figure in `rim.txt`, measured with `tools/art/rims.py`.
