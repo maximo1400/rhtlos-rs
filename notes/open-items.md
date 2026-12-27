@@ -15,7 +15,10 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   `t3/prototype-original-archer-pipeline`, not merged; next would be a ladder climb, a sword exchange and a paired lift.
 - Done (2026-12-26): Robin remade as a 3D figure in all his moves, 7136 frames (`tools/art/robin`; the pack, 38 MB, lies in
   `<data_dir>/remade`, see `notes/rendering.md`; it is not part of the repository or a release yet). In work the same way:
-  Little John, the soldiers with shields (one figure, six colours), Robin in town clothes.
+  Little John, the soldiers with shields (one figure, six colours), Robin in town clothes, Tuck, Marian, Will, Stuteley,
+  the archer and the crossbowman.
+- Done (2026-12-26): Guisbourne, 5472 frames (`tools/art/guisbourne`; packed with `tools/art/pack_fig.py`, checked with
+  `worst.py`, put into the game's folder with `install.py`). Legs of animations 156, 158 and 164 are off by some pixels.
 - Towns painted at twice the size: Derby, York, Lincoln, Leicester and Nottingham: all done.
 - Waiting (the computer was overloaded): trees of the towns, third try (branch `remake-town-trees-3`).
 - Checked (2026-12-25) with the finished HD pack: upscaled characters sit well on the remade ground of Sherwood and the

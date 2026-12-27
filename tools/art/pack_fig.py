@@ -30,7 +30,7 @@ def work(job):
         X,Y=2*(fr[2]-95+p),2*(fr[3]-65+p);o=np.full((2*h,2*w),0x7c0,'<u2');y1,x1,y2,x2=max(Y,0),max(X,0),min(Y+2*h,W),min(X+2*w,W);o[y1-Y:y2-Y,x1-X:x2-X]=C[y1:y2,x1:x2]
         if a in CARRIED:
             g=np.pad(np.kron(old>200,np.ones((2,2),bool)),2);o[~np.any([np.roll(g,(i,j),(0,1)) for i in range(-2,3) for j in range(-2,3)],0)[2:-2,2:-2]]=0x7c0
-        body=(o!=0x7c0)&(o!=0x1f);b0=np.kron(old>200,np.ones((2,2),bool));lost.append((int(m.sum()-body.sum()),(body&b0).sum()/max((body|b0).sum(),1),a,k,d));out[fr[0]]=o.tobytes()
+        body=(o!=0x7c0)&(o!=0x1f);b0=np.kron(old>200,np.ones((2,2),bool));lost.append((int(m.sum()-body.sum()),(body&b0).sum()/max((body|b0).sum(),1),a,k,d));out[fr[0]]=zlib.compress(o.tobytes(),9)
     return out,lost
 where={};miss={}
 for a,gs in byid.items():
@@ -46,11 +46,14 @@ new_={};lost=[]
 with get_context('fork').Pool(int(os.environ.get('JOBS',3))) as P:
     for o,l in P.imap_unordered(work,jobs.items()):new_|=o;lost+=l
 lost.sort(reverse=True);print('body pixels cut by the frame box, worst',lost[:6],'median',lost[len(lost)//2][0]);lost.sort(key=lambda l:l[1]);print('overlap with the original, worst',[(round(l[1],2),*l[2:]) for l in lost[:12]],'median',round(lost[len(lost)//2][1],2))
+ov={}
+for l in lost:ov.setdefault(l[2:4],[]).append(l[1])
+(D/'overlap.txt').write_text(''.join(f'{a}_{k} mean {sum(v)/len(v):.2f} worst {min(v):.2f}\n' for (a,k),v in sorted(ov.items(),key=lambda e:sum(e[1])/len(e[1]))))
 M=D/'pack/Characters';M.mkdir(parents=True,exist_ok=True);[p.unlink() for p in M.glob('*.rhc')];by={};size=0
 for i in new_:by.setdefault(i//128,[]).append(i)
 for g,I in by.items():
     real=(REAL/f'{g:05}.rhc').read_bytes();b=bytearray(b'RHCHAR01'+bytes(16*128))
     for i in I:
-        src=struct.unpack_from('<4I',real,8+16*(i%128));assert src[3],i;c=zlib.compress(new_[i],9);struct.pack_into('<4I',b,8+16*(i%128),src[0],99,len(b),len(c));b+=c
+        src=struct.unpack_from('<4I',real,8+16*(i%128));assert src[3],i;c=new_[i];struct.pack_into('<4I',b,8+16*(i%128),src[0],99,len(b),len(c));b+=c
     (M/f'{g:05}.rhc').write_bytes(b);size+=len(b)
 print(len(new_),'packed in',len(by),'files',min(by),max(by),size>>10,'KB')
