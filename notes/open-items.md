@@ -17,8 +17,11 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   `<data_dir>/remade`, see `notes/rendering.md`; it is not part of the repository or a release yet). In work the same way:
   Little John, the soldiers with shields (one figure, six colours), Robin in town clothes, Tuck, Marian, Will, Stuteley,
   the archer and the crossbowman.
-- Done (2026-12-26): Guisbourne, 5472 frames (`tools/art/guisbourne`; packed with `tools/art/pack_fig.py`, checked with
-  `worst.py`, put into the game's folder with `install.py`). Legs of animations 156, 158 and 164 are off by some pixels.
+- Done (2026-12-27): Guisbourne, second version, 5216 frames (`tools/art/guisbourne`). The first looked too cartoonish in the game: flat
+  colours, and poses that only matched in outline. Way of working for every figure now, all in `tools/art`: `paint.py` (folds, grime, dark
+  creases; tones from the original's own pixels), `judge.py` (compares colours: ~0.33 good, 0.47 and more broken), `refit.py` (finds a pose
+  again), `all.sh` (paints and packs), `side.py` (beside the original), `install.py`. The C++ helpers are built to `.so` next to them.
+  Left to the original pictures: his animations 118-121, 127, 158-160, 178 and 179 (carried, curled up, bow and kneel).
 - Towns painted at twice the size: Derby, York, Lincoln, Leicester and Nottingham: all done.
   Of what lies over them as sprites, 18 closed buildings are painted (`engine/art/remade/closed`). Open: York's church (`Patch01`) is the other
   way round, its sprite shows the room OPEN, and the painter delivered the closed church again; it stays the original's. Not painted yet

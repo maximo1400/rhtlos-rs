@@ -9,6 +9,8 @@ from model import figure,joints
 from PIL import ImageDraw
 from math import *
 from multiprocessing import get_context
+OUT=os.getenv('OUT','out3' if (D/'out3').exists() else 'out2')
+DROP=set(map(int,filter(None,os.getenv('DROP','').split(','))))   # movements left to the original
 CARRIED=set(map(int,sys.argv[2].split(','))) if len(sys.argv)>2 else {118,119,120,121,178,179}
 REAL=Path.home()/'.local/share/robinhood-rs/hd/Characters'   # read only: checksums of the original frames
 z=dict(np.load(D/'poses.npz'));cam=z['cam'];s35=sin(radians(35))
@@ -21,7 +23,7 @@ def new(sheet,d):
     U=sheet.width//16;x,y=d%4*4*U,d//4*4*U;c=np.asarray(sheet.crop((x,y,x+4*U,y+4*U))).astype(float);al=c[...,3:]/255
     h=lambda v:v.reshape(2*U,2,2*U,2,-1).mean((1,3));A=h(al);return np.dstack([h(c[...,:3]*al)/np.maximum(A,1e-6),A*255]).clip(0,255)
 def work(job):
-    (a,k),L=job;out={};lost=[];sheet=Image.open(D/'out2'/f'{a}_{k}.png').convert('RGBA');U=sheet.width//16;p=(U-110)//2;m_=figure(joints(z,f'{a}_{k}'));v=np.array(m_.v,float)
+    (a,k),L=job;out={};lost=[];sheet=Image.open(D/OUT/f'{a}_{k}.png').convert('RGBA');U=sheet.width//16;p=(U-110)//2;m_=figure(joints(z,f'{a}_{k}'));v=np.array(m_.v,float)
     for d,fr in L:
         n=new(sheet,d);W=2*U;C=np.full((W,W),0x7c0,'<u2');w,h,px=B.decode(fr[0]);old=np.frombuffer(px,np.uint8).reshape(h,w,4)[...,3]
         if a not in CARRIED and (old==110).any():C[shade(v,m_.f,d,U,p)]=0x1f
@@ -38,7 +40,8 @@ for a,gs in byid.items():
         for k,f in enumerate(g['frames']):where.setdefault(f[0],[]).append((a,k,d,f))
 jobs={}
 for i,L in where.items():
-    e=next((e for e in L if (D/'out2'/f'{e[0]}_{e[1]}.png').exists() and f'{e[0]}_{e[1]}' in z),None)
+    if DROP and all(e[0] in DROP for e in L):miss[i]=L[0][:3];continue
+    e=next((e for e in L if (D/OUT/f'{e[0]}_{e[1]}.png').exists() and f'{e[0]}_{e[1]}' in z),None)
     if B.decode(i) is None or e is None:miss[i]=L[0][:3]
     else:jobs.setdefault(e[:2],[]).append((e[2],e[3]))
 print(len(where),'frames in the bank, not made:',len(miss),list(miss.items())[:5],flush=True)
