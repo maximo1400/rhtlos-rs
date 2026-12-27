@@ -27,7 +27,7 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
 - Done (2026-12-27): Friar Tuck, 5056 frames (`tools/art/tuck`; run `tonefix.py` after any calibration), installed. Left to the original
   pictures: falls backwards 44, 49, 107, 110 and carried 118-121, 178, 179. Forest Robin's trailing foot in the run is corrected.
   The painter's outline was darker than the original's; its strength is now per figure in `rim.txt`, measured with `tools/art/rims.py`.
-  Guisbourne was painted before that and still has the darker outline: paint him again with his `rim.txt`.
+  Guisbourne is painted again with it.
 - Shape reference for every figure: `game/Manual.pdf` shows the original 3D figures at twice the sprites' size, heroes on PDF page 24,
   soldiers on page 36. `tools/art/arms.py` finds arms again (hands on hips), `tools/art/heads.py` shows heads large beside the original.
 - Towns painted at twice the size: Derby, York, Lincoln, Leicester and Nottingham: all done.
