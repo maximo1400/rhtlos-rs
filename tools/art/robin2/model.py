@@ -165,7 +165,9 @@ def body(J):
     f,hz=f*cos(tilt)+hz*sin(tilt),hz*cos(tilt)-f*sin(tilt)
     # A bowed head (searching a body, creeping out of a bush); 0 in every upright pose
     nod=0. if 'bowF' not in J or 'hdf' in J else max(0,.27-np.arcsin(np.clip(unit(J['hatf']-J['hatb'])[2],-1,1)));f,hz=f*cos(nod)-hz*sin(nod),hz*cos(nod)+f*sin(nod)
-    c=lerp(hd,(J['shL']+J['shR'])/2+up*8.+f*2.2,.5*max(0,1-nod/.85));HS=1.12;at=lambda i,j,k:c+(hx*i+f*j+hz*k)*HS;ax=(hx,f,hz)
+    c=lerp(hd,(J['shL']+J['shR'])/2+up*8.+f*2.2,.5*max(0,1-nod/.85))
+    if 'hqc' in J: c=J['hqc'];f=unit(J['hqf']-c);hz=unit(J['hqu']-c);hx=unit(np.cross(f,hz));hz=np.cross(hx,f)
+    m.hq=(c,f,hz);HS=1.12;at=lambda i,j,k:c+(hx*i+f*j+hz*k)*HS;ax=(hx,f,hz)
     m.line=.2
     m.tube('skin',[neck-sp*1.2,lerp(neck,c,.5)-f*.4,at(0,-.5,-2)],[2.3,1.95,2.],14)
     m.loft('skin',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((1.35,-4.15,.75,.7),(1.05,-3.7,1.45,1.5),(.6,-2.6,2.1,2.35),(.3,-1.2,2.5,2.85),(.1,.3,2.68,3.05),(-.1,1.8,2.65,3.),(-.2,3.,2.1,2.4))],22,dark=lambda t,a:.14*smooth(.55,.75,t))

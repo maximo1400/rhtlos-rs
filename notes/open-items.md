@@ -23,6 +23,8 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   Left to the original pictures: his animations 118-121, 127, 158-160, 178 and 179 (carried, curled up, bow and kneel).
 - Done (2026-12-27): Robin in town clothes, 7584 frames (`tools/art/robintown`), installed. Known weak: carried poses 118, 120, 127, 128; the
   hooded archer's cloak (272-281) is packed but the engine never plays it (it belongs to the archery contest of H07).
+- Done (2026-12-27): nine staff-fight poses of forest Robin found again (63_3, 65_3, 70_5, 72_5-7, 75_5, 75_11, 110_6; `tools/art/robin2/refit2.py`
+  moves the whole body), installed. Still weak: 75_5 (head high), 96_1-3, carried 118, 120, 127, 128.
 - Done (2026-12-27): the shield soldiers A00-A05, 33,984 frames (`tools/art/soldier_a`, `six.sh`), installed. Left to the original pictures:
   118-121, 127, 178, 179. Weak: the head in falls backwards (44, 49, 107, 110). All people together are 459 MB; loading time and memory
   did not change (H09, 12 s). Storing the six colours as one picture with six tables would save about 100 MB per soldier.
