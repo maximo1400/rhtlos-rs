@@ -34,6 +34,8 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   `drop.txt` (falls, lying, carried). Weak: some body turns in the close fight (68, 69, 70, 87, 93). `parts.py` compares colours by height.
 - Done (2026-12-27): the hooded merry men with bow (3568 frames) and staff (3408), one figure (`tools/art/merryman_bow`, `merryman_staff`),
   installed. Left to the original pictures: 118-121, 127, 178, 179. Weak: some body turns in the close fight (68-70).
+- Done (2026-12-27): the poor townsman, 1664 frames (`tools/art/man_poor`), installed. Left to the original pictures: 36-39, 49, 118-121,
+  127, 158-160, 178, 179. Good test crowd: `H07_Not_MK@830,1190 --script`; `where.py RHS` lists where a figure stands.
 - Done (2026-12-27): Stuteley, 5425 frames (`tools/art/stuteley`), installed; with him every hero is remade. Left to the original pictures:
   118-121, 127, 178, 179, 255, 256. Weak: the free hand in some sword parries (104, 107).
 - Done (2026-12-27): Lady Marian (`tools/art/marian`, `final.sh`), installed. Left to the original pictures: 120, 121, 127, 136, 179. Weak:
