@@ -64,8 +64,14 @@ new day, crowns and river included, and pastes in what only the night has (the m
 ground, crowns or river. The engine gives the crowns that stand before the people this picture's colours; the original
 draws the day's bright crowns and river over its night.
 `tools/art/repaint_ground.py` cuts the tiles and puts the painted ones together (the prompt is in it).
+It bends a painting only as a whole over some 80 pixels (`STIFF`): free to bend anywhere, it took a row of tiles or stones for the next
+one, by up to 38 pixels, and roofs and walls came out wavy. Only the forest's pictures are still joined that way (`STIFF` 0). Where the painter moved
+something it gives way a little more; 99 of 100 places of the towns now lie within a pixel of the map.
 
 ### Towns
+
+After joining, the original's water was laid over the painting again, and its own picture where the painter had invented something. The west gable of
+Nottingham's church is from a second painting of the front; there the painter had made the slope hollow.
 
 The contest in Nottingham's castle (`Custom1`) has a stall, banners and targets besides: `Nottingham-custom1-*.jpg`, laid over the painting.
 Cut on multiples of 8 pixels and saved as the painting is, they join it without a seam.

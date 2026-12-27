@@ -2,11 +2,12 @@
 
 repaint_ground.py cut  ORIGINAL.png DIR [COLS ROWS TILE]   writes DIR/inN.png, overlapping crops of the original at 2x
    ... repaint each inN.png straight over itself with a generator, as DIR/genN.png (any size) ...
-repaint_ground.py join ORIGINAL.png DIR [COLS ROWS TILE]   writes DIR/ground.png
+repaint_ground.py join ORIGINAL.png DIR [COLS ROWS TILE [STIFF]]   writes DIR/ground.png
 repaint_ground.py light DAY.png NIGHT.png PAINTED OUT.png  writes the painted day in the light of the original's night or fog
 
 `light` spares painting a town three times. It only suits places that differ in light alone. `join` warps every painting back onto its crop, takes the large-scale light from the original, and joins the tiles
-along the quietest seams. Defaults: 3 2 1088, for a 1408x960 backdrop; 3 2 1280 suits 1792x1152. Method and
+along the quietest seams. Defaults: 3 2 1088, for a 1408x960 backdrop; 3 2 1280 suits 1792x1152. STIFF, 40: over how many
+pairs of pixels a painting is bent as a whole; the forest's pictures were joined with 0, which bends roofs and walls. Method and
 registration by GPT Astra. Needs numpy, pillow and scipy.
 
 The prompt that worked: "Paint an exquisite high definition restoration DIRECTLY OVER this exact square crop of a 2002
@@ -23,9 +24,10 @@ from scipy.ndimage import gaussian_filter as g, map_coordinates as sample, unifo
 
 def blur(a,s):
     return g(a,s,axes=(0,1),truncate=3)
-def register(a,b):
+def flow(a,b,stiff):
+    """How far each point of b lies from its place in a, on a grid of half a's size. After every step the field is
+    made nearly a plane over `stiff` points around (0: as it comes): else it takes a row of tiles for the next and bends the roof."""
     h,w=a.shape[:2]
-    # Estimate on a half-resolution grid, then sample the native painting once.
     grid=np.indices((h//2,w//2),dtype='f')
     scale=np.array(b.shape[:2],dtype='f')[:,None,None]/np.array([h,w],dtype='f')[:,None,None]
     d=grid*0
@@ -47,11 +49,53 @@ def register(a,b):
             det=xx*yy-xy*xy
             step=np.stack([(xx*ye-xy*xe)/det,(yy*xe-xy*ye)/det])
             d=g(d+.65*np.clip(step,-s,s),(0,r*.35,r*.35))
+            if stiff:
+                d=planes(d,np.exp(-e*e),stiff)
+    return d
+def planes(d,trust,size):
+    """The plane that fits d best around each point; what lies far off it counts little."""
+    q=4
+    h,w=d.shape[1:]
+    y,x=np.mgrid[:h:q,:w:q]
+    ones=(np.ones(y.shape),(x-w/2)/size,(y-h/2)/size)
+    coarse,trust=d[:,::q,::q].astype('d'),trust[::q,::q].astype('d')
+    def around(f): return g(f,size/q,mode='constant',truncate=3)
+    weight=trust
+    for k in range(4):
+        left=np.stack([[around(weight*p*r) for r in ones] for p in ones]).transpose(2,3,0,1)+1e-9*np.eye(3)
+        fit=[]
+        for c in coarse:
+            right=np.stack([around(weight*p*c) for p in ones],-1)
+            fit.append((np.linalg.solve(left,right[...,None])[...,0]*np.stack(ones,-1)).sum(-1))
+        off=np.hypot(*(coarse-fit))
+        weight=trust/(1+(off/.7)**2)**2
+    at=np.indices((h,w),dtype='f')/q
+    return np.stack([sample(f.astype('f'),at,order=1,mode='nearest') for f in fit])
+def settle(a,b,stiff,loose):
+    """The stiff field, but where the painter moved something the loose one, if a and b are clearly more alike with it."""
+    h,w=stiff.shape[1:]
+    scale=np.array(b.shape[:2],dtype='f')[:,None,None]/np.array(a.shape[:2],dtype='f')[:,None,None]
+    grid=np.indices((h,w),dtype='f')
+    def marks(x): return g(x,1)-g(x,5)
+    u=marks(blur(a.mean(2),1)[::2,::2])
+    b=blur(b.mean(2),1)
+    def alike(d):
+        v=marks(sample(b,(2*(grid+d)+.5)*scale-.5,order=1,mode='nearest'))
+        return g(u*v,14)/np.sqrt(g(u*u,14)*g(v*v,14)+4)
+    share=g(np.clip((alike(loose)-alike(stiff)-.03)/.05,0,1),10)
+    return stiff+share*(loose-stiff)
+def warp(a,b,d):
+    """b, painted at any size, on a's points."""
+    h,w=a.shape[:2]
+    scale=np.array(b.shape[:2],dtype='f')[:,None,None]/np.array([h,w],dtype='f')[:,None,None]
     full=np.indices((h,w),dtype='f')
     delta=np.stack([sample(t,full/2,order=1,mode='nearest') for t in d])*2
     coords=(full+delta+.5)*scale-.5
     print('shift',np.percentile(np.linalg.norm(delta,axis=0),[50,90,100]),flush=True)
     return np.stack([sample(c,coords,order=3,mode='reflect') for c in b.transpose(2,0,1)],2)
+def register(a,b,stiff):
+    d=flow(a,b,stiff)
+    return warp(a,b,settle(a,b,d,flow(a,b,stiff/2)) if stiff else d)
 def tone(a,b):
     # Preserve painted high frequencies and use source illumination at larger scales.
     diff=a-b
@@ -92,6 +136,7 @@ def main():
         return
     what, original, folder = sys.argv[1:4]
     cols, rows, size = map(int, sys.argv[4:7]) if len(sys.argv) > 6 else (3, 2, 1088)
+    stiff = float(sys.argv[7]) if len(sys.argv) > 7 else 40
     im = Image.open(original).convert('RGB')
     if '2x' not in os.path.basename(original):  # a file named so is at twice the size already
         im = im.resize((im.width * 2, im.height * 2), Image.LANCZOS)
@@ -105,7 +150,7 @@ def main():
         return
     def tile(i):
         a = np.asarray(crops[i], np.float32)
-        return tone(a, register(a, np.asarray(Image.open(f'{folder}/gen{i}.png').convert('RGB'), np.float32)))
+        return tone(a, register(a, np.asarray(Image.open(f'{folder}/gen{i}.png').convert('RGB'), np.float32), stiff))
     with ThreadPoolExecutor(min(4, os.cpu_count())) as pool:
         tiles = list(pool.map(tile, range(len(crops))))
     def chain(parts, at):
