@@ -15,8 +15,7 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   `t3/prototype-original-archer-pipeline`, not merged; next would be a ladder climb, a sword exchange and a paired lift.
 - Done (2026-12-26): Robin remade as a 3D figure in all his moves, 7136 frames (`tools/art/robin`; the pack, 38 MB, lies in
   `<data_dir>/remade`, see `notes/rendering.md`; it is not part of the repository or a release yet). In work the same way:
-  the soldiers with shields (one figure, six colours),
-  the crossbowman (Astra), pole-arm soldiers and officers.
+  the crossbowman (Astra), the pole-arm guards A and B, soldier B (two-handed sword) and the officers.
 - Done (2026-12-27): Guisbourne, second version, 5216 frames (`tools/art/guisbourne`). The first looked too cartoonish in the game: flat
   colours, and poses that only matched in outline. Way of working for every figure now, all in `tools/art`: `paint.py` (folds, grime, dark
   creases; tones from the original's own pixels), `judge.py` (compares colours: ~0.33 good, 0.47 and more broken), `refit.py` (finds a pose
@@ -24,6 +23,9 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   Left to the original pictures: his animations 118-121, 127, 158-160, 178 and 179 (carried, curled up, bow and kneel).
 - Done (2026-12-27): Robin in town clothes, 7584 frames (`tools/art/robintown`), installed. Known weak: carried poses 118, 120, 127, 128; the
   hooded archer's cloak (272-281) is packed but the engine never plays it (it belongs to the archery contest of H07).
+- Done (2026-12-27): the shield soldiers A00-A05, 33,984 frames (`tools/art/soldier_a`, `six.sh`), installed. Left to the original pictures:
+  118-121, 127, 178, 179. Weak: the head in falls backwards (44, 49, 107, 110). All people together are 459 MB; loading time and memory
+  did not change (H09, 12 s). Storing the six colours as one picture with six tables would save about 100 MB per soldier.
 - Done (2026-12-27): the archer in six colours (`tools/art/archer`, `direct.py`), installed. Left to the original pictures: see its `drop.txt`.
   Weak: some falls (169, 206), the bow while climbing down (41).
 - Done (2026-12-27): Stuteley, 5425 frames (`tools/art/stuteley`), installed; with him every hero is remade. Left to the original pictures:
