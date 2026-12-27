@@ -30,6 +30,8 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   did not change (H09, 12 s). Storing the six colours as one picture with six tables would save about 100 MB per soldier.
 - Done (2026-12-27): the archer in six colours (`tools/art/archer`, `direct.py`), installed. Left to the original pictures: see its `drop.txt`.
   Weak: some falls (169, 206), the bow while climbing down (41).
+- Done (2026-12-27): the crossbowman in six colours, 24,096 frames (`tools/art/crossbowman`), installed. Left to the original pictures: see its
+  `drop.txt` (falls, lying, carried). Weak: some body turns in the close fight (68, 69, 70, 87, 93). `parts.py` compares colours by height.
 - Done (2026-12-27): Stuteley, 5425 frames (`tools/art/stuteley`), installed; with him every hero is remade. Left to the original pictures:
   118-121, 127, 178, 179, 255, 256. Weak: the free hand in some sword parries (104, 107).
 - Done (2026-12-27): Lady Marian (`tools/art/marian`, `final.sh`), installed. Left to the original pictures: 120, 121, 127, 136, 179. Weak:

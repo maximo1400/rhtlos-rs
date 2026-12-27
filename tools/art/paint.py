@@ -49,6 +49,8 @@ def tones(key,pad=0,dirs=range(16)):
         e=is_('mail');k[e]=.05+.5*l[e]+.6*r[e]**6+.3*dirt[e]+.45*big[e]
         # chain mail: staggered rows of links, each a glint above its own dark gap, on a coat that is nearly black in shade
         e=is_('rings');g=c[e]/1.15;row=np.floor(g[:,2]);q=.5+.5*np.cos(np.pi*(g[:,0]+row))*np.cos(np.pi*g[:,1]);k[e]=.02+.42*l[e]+(.25+.45*l[e])*(q-.5)*1.5*(.8+.5*noise(g+row[:,None]*3.7))+.14*big[e]
+        # finer mail for small wide coats: the links show as uneven glitter, not as a board
+        e=is_('links');g=c[e]/.8;row=np.floor(g[:,2]);q=.5+.5*np.cos(np.pi*(g[:,0]+row))*np.cos(np.pi*g[:,1]);k[e]=.02+.45*l[e]+(.2+.35*l[e])*(q-.5)+.34*noise(c[e]*1.25+3)+.22*noise(c[e]*.55+8)
         e=is_('fairhair');k[e]=.08+.72*l[e]+.30*noise(c[e]*[1.6,1.6,.35])+.12*fold[e]       # pale hair: fine strands, no dark blots
         e=is_('board');k[e]=.06+1.15*l[e]+.10*dirt[e]                                       # painted shield: turns dark away from the light
         e=is_('metal2','print');k[e]=.3+.5*l[e]+.22*dirt[e]+.2*big[e]
@@ -88,7 +90,7 @@ def calibrate(keys):
     for n in mine:
         m=np.concatenate(mine[n]);o=np.concatenate(his[n]).astype(float);ref=u(np.array(C[n][1],float));lum=o@[.3,.59,.11];hue=(u(o)*ref).sum(1)
         if KIND.get(n)=='hair' and np.array(C['hair'][1])@[.3,.59,.11]<40:ok=lum<(72 if n!='lock' else 105);o,hue,lum=o[ok],hue[ok],lum[ok]
-        o=o[(hue>(.975 if KIND.get(n)=='print' else .95 if KIND.get(n)=='board' else .93 if KIND.get(n) not in('metal','mail','rings') else .965))|((lum<26)&(KIND.get(n)!='print'))];qs=np.linspace(0,1,33);col=ramp(n)
+        o=o[(hue>(.975 if KIND.get(n)=='print' else .95 if KIND.get(n)=='board' else .93 if KIND.get(n) not in('metal','mail','rings','links') else .965))|((lum<26)&(KIND.get(n)!='print'))];qs=np.linspace(0,1,33);col=ramp(n)
         if len(o)>250 and KIND.get(n) not in ('flat','blade'):
             o=o[np.argsort(o@[.3,.59,.11])];b=np.linspace(0,len(o),34).astype(int);col=np.array([o[i:max(j,i+1)].mean(0) for i,j in zip(b[:-1],b[1:])]);col=blur(col,(1,0),mode='nearest')
         lut[n+'_k']=np.maximum.accumulate(np.quantile(m,qs)+qs*1e-5);lut[n+'_c']=col;print(n,len(m),len(o),col[[0,8,16,24,32]].astype(int).tolist())
