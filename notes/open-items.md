@@ -23,10 +23,8 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   again), `all.sh` (paints and packs), `side.py` (beside the original), `install.py`. The C++ helpers are built to `.so` next to them.
   Left to the original pictures: his animations 118-121, 127, 158-160, 178 and 179 (carried, curled up, bow and kneel).
 - Towns painted at twice the size: Derby, York, Lincoln, Leicester and Nottingham: all done.
-  Of what lies over them as sprites, 18 closed buildings are painted (`engine/art/remade/closed`). Open: York's church (`Patch01`) is the other
-  way round, its sprite shows the room OPEN, and the painter delivered the closed church again; it stays the original's. Not painted yet
-  either, by how much they stand out: Lincoln `Patch05` (open keep, too large for one crop), Leicester `Patch04` and `05`, Lincoln `Patch09`
-  (open stairs), Nottingham `prison`, Lincoln `Patch04` and `01`, Derby `Patch04`, Nottingham `patch_herse`, York `Patch02`.
+  The 29 buildings that lie over them as sprites, closed or open, are painted, too (`engine/art/remade/closed`). Two small ones stay the
+  original's or the HD pack's, York `Patch05` (63x93) and Lincoln `patch08` (25x65), as do doors, drawbridges, portcullises and winches.
 - Waiting (the computer was overloaded): trees of the towns, third try (branch `remake-town-trees-3`).
 - Checked (2026-12-25) with the finished HD pack: upscaled characters sit well on the remade ground of Sherwood and the
   crossroads. It showed the leaf piles and pits cut straight at their frame; fixed.

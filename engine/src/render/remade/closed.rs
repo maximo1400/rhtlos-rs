@@ -1,6 +1,6 @@
-//! Buildings as they look closed **[eng]**, painted like the town whose rooms they hide. The original's sprite still gives
-//! the outline and, against the same sprite by day, the light of fog and night (`relight.rs`). Not painted yet are those in
-//! `notes/open-items.md`: they stay the original's.
+//! Buildings as they look closed **[eng]**, painted like the town whose rooms they hide; York's church, Lincoln's keep and its
+//! stairs are closed in the town's own picture, and here open [data]. The original's sprite still gives the outline and,
+//! against the same sprite by day, the light of fog and night (`relight.rs`).
 
 use super::ground::Rgb;
 use super::relight::relight_all;
@@ -25,24 +25,35 @@ macro_rules! closed {
     };
 }
 
-const CLOSED: [Closed; 18] = closed![
+const CLOSED: [Closed; 29] = closed![
     "Derby-Patch01" (637, 598) (419, 363) 2603,
     "Derby-Patch02" (413, 708) (117, 133) 2604,
     "Derby-Patch03" (1238, 983) (357, 267) 2605,
+    "Derby-Patch04" (566, 1381) (188, 81) 2606,
+    "York-Patch01" (1062, 4) (584, 523) 9517,
+    "York-Patch02" (2356, 876) (79, 125) 9518,
     "York-Patch03" (2544, 324) (359, 315) 9519,
     "York-Patch04" (2751, 530) (287, 246) 9520,
+    "Lincoln-Patch01" (1173, 1679) (164, 133) 4373,
     "Lincoln-Patch02" (271, 1388) (360, 245) 4374,
     "Lincoln-Patch03" (469, 1153) (370, 412) 4375,
+    "Lincoln-Patch04" (1178, 997) (251, 145) 4376,
+    "Lincoln-Patch05" (1001, 548) (674, 583) 4378,
     "Lincoln-Patch06" (1476, 444) (336, 263) 4379,
     "Lincoln-Patch07" (1734, 921) (216, 97) 4380,
+    "Lincoln-Patch09" (1432, 781) (243, 350) 4455,
     "Leicester-Patch01" (691, 1105) (220, 159) 3667,
     "Leicester-Patch02" (1521, 519) (607, 445) 3663,
     "Leicester-Patch03" (399, 876) (432, 212) 3664,
+    "Leicester-Patch04" (97, 709) (225, 288) 3665,
+    "Leicester-Patch05" (120, 927) (175, 159) 3666,
     "Leicester-Patch06" (579, 465) (320, 211) 3668,
     "Leicester-Patch07" (685, 91) (239, 218) 3669,
     "Leicester-Patch08" (720, 328) (358, 257) 3670,
     "Nottingham-chateau" (314, 463) (380, 413) 5067,
     "Nottingham-eglise" (1717, 724) (526, 460) 4971,
+    "Nottingham-patch_herse" (1002, 1357) (81, 127) 4975,
+    "Nottingham-prison" (892, 674) (226, 209) 4972,
     "Nottingham-prison02" (257, 1912) (390, 357) 5064,
 ];
 

@@ -677,7 +677,8 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
     By night, dark walls and planks come that close to the old ground by chance, and the lit room behind showed through. So
     walls (`Patch…`, and what has a single frame, as Nottingham's `chateau` and `prison02`) count as old ground only where they are exactly that, and drawbridges and winches too, but where every
     frame of several has a pixel [data: Leicester's west bridge has a piece of moat with it] (`exact`).
-  - *Closed buildings* (`render/remade/closed.rs`): 18 of the walls and roofs that hide a room have a painting of their own, by day. The sprite
+  - *Closed buildings* (`render/remade/closed.rs`): 26 walls and roofs that hide a room have a painting of their own, by day, and so do three
+    rooms that lie open as a sprite over a closed building [data: York's `Patch01`, Lincoln's `Patch05` and `Patch09`]. The sprite
     gives its outline, and where it repeats the old ground the town's painting shows, open or closed. In fog and at night the painting changes as that sprite differs from the day's
     of the same place, by the same fit as the ground: the bank has the frames of every mission.
   - *Water* (York's 17 `flotte`, 8 frames each; Lincoln's stream, 15 `Riviere` of 6; Leicester's, 4 of 9 or 10, and 21 rising bubbles, `bulles`): the painting, plus how the frame differs from the mean of its animation (rings, ripples, the ice's edge), plus

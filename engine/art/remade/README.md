@@ -91,9 +91,10 @@ of its tests, and in `SEEN` (`facing.rs`). Then look at every patch open and clo
 
 ## Closed buildings
 
-`closed/TOWN-NAME.jpg`: a sprite that hides a room (`Patch02`, `eglise`), painted by GPT Astra over the original's day, at twice its size (rounded up to an
+`closed/TOWN-NAME.jpg`: a sprite that hides a room (`Patch02`, `eglise`), or shows it open (York's `Patch01`, Lincoln's `Patch05`, `Patch09`), painted by GPT Astra over the original's day, at twice its size (rounded up to an
 even number of the original's pixels). Fitted and toned as the tiles of the ground are (`register` with 40, `tone`), so tiles and edges run on in
-the ground's painting; only the church's gable is as it came, because the ground has it so, too. Beyond the sprite's outline the picture is flat, to save room.
+the ground's painting; only the church's gable is as it came, because the ground has it so, too. In Leicester's
+tower (`Patch04`) some stones are copied from further down: the painter's crop had a hatch there. Beyond the sprite's outline the picture is flat, to save room.
 The engine cuts it out with the sprite and lights it (`src/render/remade/closed.rs`). To add one: the picture and a line in `CLOSED`, with the
 sprite's place, size and bank frame by day (`rhshots --map` lists them).
 
