@@ -1,0 +1,1 @@
+cd $(dirname $0); rm -rf tmp/arms3; for i in 1 2 3; do (NT=1 ./run.sh arms3.py >tmp/a$i.log 2>&1; case $i in 1) K=127_1,127_2,127_3,133_0;; 2) K=36_0,36_1,36_2,36_3,133_1;; 3) K=118_0,118_1,118_2,118_3,118_4,120_0,120_1,120_2;; esac; NT=1 ./run.sh again.py $K >tmp/g$i.log 2>&1) & done; wait; tail -n 9 tmp/g?.log
