@@ -37,6 +37,8 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
 - Done (2026-12-27): the poor townsman, 1664 frames (`tools/art/man_poor`), installed. Left to the original pictures: 36-39, 49, 118-121,
   127, 158-160, 178, 179. Good test crowd: `H07_Not_MK@830,1190 --script`; `where.py RHS` lists where a figure stands.
 - Done (2026-12-27): the old townsman, 1664 frames (`tools/art/man_old`), installed; same poses and same gaps as the poor one.
+- Done (2026-12-28): Merry Man A's cap is one piece with a pointed brim (`hat.py`); Stuteley, Marian and Will got their original height back
+  (`tools/art/heights.txt` lists each figure's `stretch.txt`; Guisbourne and Robin follow).
 - Done (2026-12-28): Merry Men A (bow, sword, shield; 6256 frames), B (pitchfork; 5504) and C (club; 4912), installed
   (`tools/art/merryman_a`, `_b`, `_c`). Everyone standing in the Sherwood camp test view is now remade. Left to the original: rare movements 118-121,
   127, 134-136, 178, 179 and A's 128-132. A figure's `stretch.txt` (scale, drop) corrects its height without refitting; `extent.py` measures it.
