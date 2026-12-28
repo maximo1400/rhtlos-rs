@@ -37,6 +37,9 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
 - Done (2026-12-27): the poor townsman, 1664 frames (`tools/art/man_poor`), installed. Left to the original pictures: 36-39, 49, 118-121,
   127, 158-160, 178, 179. Good test crowd: `H07_Not_MK@830,1190 --script`; `where.py RHS` lists where a figure stands.
 - Done (2026-12-27): the old townsman, 1664 frames (`tools/art/man_old`), installed; same poses and same gaps as the poor one.
+- Done (2026-12-28): the three townswomen, about 1850 frames each (`tools/art/woman_poor`, `woman_friend`, `woman_rich`; poses by
+  `fitwhole.py`, the gown rebuilt at every try), installed. Left to the original pictures: 118-121, 158-160, 178, 179.
+  `tools/art/cover.py` lists what each figure leaves to the original.
 - Done (2026-12-28): the friendly and the rich townsman (`tools/art/man_friend`, `man_rich`), installed; same gaps as the poor one.
 - Done (2026-12-28), from playing: coins and purses at about a third of their loudness; fight music gives way after six
   seconds without a worse mood; camp jobs put a trade's own hero first, stop at 50 of an item and send the makers to train

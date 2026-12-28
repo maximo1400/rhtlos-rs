@@ -1,0 +1,3 @@
+def colors(s):return [tuple(bytes.fromhex(x)) for x in s.split()]
+C={k:colors(v) for k,v in {'skin': '62300c d89d61 fff4c8', 'hand': '522708 c08647 ffe7aa', 'eye': '110905 211209 351908', 'lip': '361300 7a3413 934727', 'veil': '280c38 9838b0 d878e8', 'gown': '30000c b01434 e83c58', 'bodice': '380820 c44080 f078b0', 'belt': '402000 d08810 ffcc40', 'neckline': '503000 e0a018 ffe858', 'shoulder': '48203c d888b8 ffd8f0', 'sleeve': '4c2c00 dcac18 ffec50', 'under': '3c2024 a07078 d8a8ac', 'band': '481400 e06810 ffa440'}.items()}
+KIND=dict(hand='skin',belt='leather',veil='cloth',gown='board',bodice='board',sleeve='cloth',shoulder='cloth',neckline='print',under='board',band='print')
