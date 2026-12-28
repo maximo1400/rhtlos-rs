@@ -240,7 +240,7 @@ mod tests {
                 for zoom in [1., 2.] {
                     let cam = Camera::centered_on(at, (400, 400), zoom);
                     r.set_remade_art(true, &scene);
-                    let new = r.draw_remade(&mut canvas, &p, &cam, 0).unwrap();
+                    let new = r.draw_remade(&mut canvas, &p, &cam, 0, None).unwrap();
                     assert!(new, "{mission}: {}", s.object().name);
                     r.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
                 }
@@ -248,7 +248,7 @@ mod tests {
                 let name = &s.object().name;
                 let whole = is_shade(name) || name.contains("hidden archer");
                 let moving = Placement { bank_frame: s.object().groups[1].frames[0].bank_frame, ..p };
-                assert_eq!(r.draw_remade(&mut canvas, &moving, &Camera::centered_on(at, (400, 400), 2.), 0).unwrap(), whole, "{name}");
+                assert_eq!(r.draw_remade(&mut canvas, &moving, &Camera::centered_on(at, (400, 400), 2.), 0, None).unwrap(), whole, "{name}");
             }
             assert!(seen >= 12, "{mission}: {seen}");
         }

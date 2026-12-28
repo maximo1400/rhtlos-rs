@@ -37,6 +37,13 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
 - Done (2026-12-27): the poor townsman, 1664 frames (`tools/art/man_poor`), installed. Left to the original pictures: 36-39, 49, 118-121,
   127, 158-160, 178, 179. Good test crowd: `H07_Not_MK@830,1190 --script`; `where.py RHS` lists where a figure stands.
 - Done (2026-12-27): the old townsman, 1664 frames (`tools/art/man_old`), installed; same poses and same gaps as the poor one.
+- Done (2026-12-28): the friendly and the rich townsman (`tools/art/man_friend`, `man_rich`), installed; same gaps as the poor one.
+- Done (2026-12-28), from playing: coins and purses at about a third of their loudness; fight music gives way after six
+  seconds without a worse mood; camp jobs put a trade's own hero first, stop at 50 of an item and send the makers to train
+  (with "Auto-assign camp jobs"); the team is restocked before the jobs are given out; the team of horses no longer blinks
+  when it breaks loose; a movement a character pack covers only in part is drawn from the original throughout; scenery moves
+  between its pictures (`render/motion.rs`): mills turn, animals glide, flags, smoke, water and leaves fade over.
+  People still step at 25 pictures a second.
 - Done (2026-12-27): Stuteley, 5425 frames (`tools/art/stuteley`), installed; with him every hero is remade. Left to the original pictures:
   118-121, 127, 178, 179, 255, 256. Weak: the free hand in some sword parries (104, 107).
 - Done (2026-12-27): Lady Marian (`tools/art/marian`, `final.sh`), installed. Left to the original pictures: 120, 121, 127, 136, 179. Weak:

@@ -509,6 +509,7 @@ pub fn max_slot_ammo(base: u16, difficulty: u8) -> u16 {
 
 /// Sherwood production sectors (`campaign+0x78`, `0x45689a`) [bin].
 pub const PRODUCTION_SECTOR_COUNT: usize = 13;
+const AUTO_STOCK_LIMIT: u16 = 50;
 
 /// The 13 production sector kinds (`0x580350`, `0x5806c0`, `0x580d20`, `sherwood.scb`) [bin + data].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1336,13 +1337,13 @@ impl Campaign {
                     sec.workers.retain(|&w| w != b);
                 }
             }
+            self.restock_team_from_production();
             // Members left behind get jobs unless placed (option); production on the way back uses the worker
             // lists.
             if self.previous.as_deref() == Some("HQ") {
                 self.auto_assigned =
                     if self.auto_jobs { self.auto_assign_camp_jobs(self.missions[i].effort) } else { Vec::new() };
             }
-            self.restock_team_from_production();
             self.history.push(self.missions[i].id.clone());
             let n = self.history.len().saturating_sub(HISTORY_LEN);
             self.history.drain(..n);
@@ -2166,6 +2167,11 @@ impl Campaign {
                         .trunc()
                         .clamp(0.0, f64::from(u16::MAX)) as u16;
                     let sec = &mut self.production[idx];
+                    let produced = if self.auto_jobs {
+                        produced.min(AUTO_STOCK_LIMIT.saturating_sub(sec.stock))
+                    } else {
+                        produced
+                    };
                     sec.last_produced = produced;
                     let raw_stock = sec.stock.saturating_add(produced);
                     let cap = sec.capacity();
@@ -2261,15 +2267,27 @@ impl Campaign {
         if self.member_can_archery(b) { m.exp[0].max(m.exp[1]) } else { m.exp[0] }
     }
 
-    /// Jobs for the members who stay, not in the team and not already placed [eng]: wounded → infirmary; above the
+    /// Keep placements unless the item has reached the automatic limit. Heal the wounded,
+    /// assign specialists, then send those above the
     /// band's median skill → training in their best (archery needs a bow, the other when maxed); the rest → the
     /// emptiest item reserve relative to its cap (leaders to their own), else combat training. No cap per zone
     /// (`0x580cf4`) [bin]. Returns the jobs.
     pub fn auto_assign_camp_jobs(&mut self, effort: u16) -> Vec<(usize, ProductionKind)> {
         let mut out = Vec::new();
-        let mut free: Vec<usize> = (0..self.band.len())
-            .filter(|b| !self.team.contains(b) && self.member_production_zone(*b).is_none())
-            .collect();
+        let mut free = Vec::new();
+        for b in 0..self.band.len() {
+            if self.team.contains(&b) {
+                continue;
+            }
+            match self.member_production_zone(b) {
+                None => free.push(b),
+                Some(k) if k.is_item() && self.production[k.index()].stock >= AUTO_STOCK_LIMIT => {
+                    let job = if self.band[b].health < 100 { ProductionKind::Healing } else { ProductionKind::Combat };
+                    out.push((b, job));
+                }
+                _ => {}
+            }
+        }
         // 1. Infirmary.
         free.retain(|&b| {
             let wounded = self.band[b].health < 100;
@@ -2277,6 +2295,21 @@ impl Campaign {
                 out.push((b, ProductionKind::Healing));
             }
             !wounded
+        });
+        // Reserve a leader before training or a general worker can take the station.
+        free.retain(|&b| {
+            let station = ProductionKind::ALL.into_iter().find(|&k| {
+                let sec = &self.production[k.index()];
+                k.is_item() && k.leader_profile().is_some_and(|p| same_pc(self.band[b].profile, p))
+                    && sec.leader_in_sector(&self.band).is_none()
+                    && u32::from(sec.stock) + self.planned_items(k, sec.workers.len(), false, effort)
+                        < u32::from(sec.capacity().min(AUTO_STOCK_LIMIT))
+            });
+            if let Some(k) = station {
+                self.assign_production(b, Some(k));
+                out.push((b, k));
+            }
+            station.is_none()
         });
         // 2. Training for the stronger half.
         let mut levels: Vec<i32> = (0..self.band.len()).map(|b| self.training_level(b)).collect();
@@ -2318,7 +2351,8 @@ impl Campaign {
                     leader |= k.leader_profile().is_some_and(|p| same_pc(c.band[x].profile, p));
                 }
                 let made = u32::from(sec.stock) + c.planned_items(k, n, leader, effort);
-                (made.min(u32::from(sec.capacity())), u32::from(sec.capacity()))
+                let cap = u32::from(sec.capacity().min(AUTO_STOCK_LIMIT));
+                (made.min(cap), cap)
             };
             let open: Vec<ProductionKind> = items
                 .iter()
@@ -2627,6 +2661,35 @@ mod tests {
     }
 
     #[test]
+    fn automatic_jobs_stop_at_fifty_even_in_a_larger_reserve() {
+        let mut c = Campaign::new(Vec::new(), 1);
+        c.band = vec![Member::new(5)];
+        for sec in &mut c.production {
+            if sec.kind.is_item() {
+                sec.spawn_points = 20;
+                sec.stock = 50;
+            }
+        }
+        c.assign_production(0, Some(Stones));
+        let jobs = c.auto_assign_camp_jobs(400);
+        assert_eq!(jobs, [(0, Combat)]);
+    }
+
+    #[test]
+    fn automatic_batches_do_not_overshoot_or_discard_stock() {
+        let gd = game_data!();
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.done.insert("HA".into());
+        c.assign_production(0, Some(Arrows));
+        c.production[Arrows.index()].spawn_points = 20;
+        for (before, after) in [(49, 50), (60, 60)] {
+            c.production[Arrows.index()].stock = before;
+            c.apply_production("HA");
+            assert_eq!(c.production[Arrows.index()].stock, after);
+        }
+    }
+
+    #[test]
     fn leaving_sherwood_gives_the_members_who_stay_a_job() {
         let mut c = Campaign::new(Vec::new(), 1);
         let m = |p: u32, exp: [i32; 2], health: u8| {
@@ -2655,7 +2718,7 @@ mod tests {
         assert_eq!(c.member_production_zone(6), Some(Herbs));
         assert_eq!(job(2), Some(Healing));
         assert_eq!(job(1), Some(Combat));
-        assert_eq!(job(5), Some(Archery));
+        assert_eq!(job(5), Some(Herbs));
         assert_eq!(job(7), Some(Apples), "a leader goes to his own workplace");
         for b in [3, 4] {
             let k = job(b).expect("everyone else produces");

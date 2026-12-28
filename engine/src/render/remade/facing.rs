@@ -861,7 +861,7 @@ mod tests {
                     }
                     let p = Placement { bank_frame: f.bank_frame, x: s.origin.0 + i32::from(f.x), y: s.origin.1 + i32::from(f.y) };
                     let cam = Camera { x: p.x as f32, y: p.y as f32, zoom: 1. };
-                    let new = r.draw_remade(&mut canvas, &p, &cam, 0).unwrap();
+                    let new = r.draw_remade(&mut canvas, &p, &cam, 0, None).unwrap();
                     // Some torches are half clear, and stay.
                     assert!(new || s.object().name.contains("torche"), "{mission} {}", s.object().name);
                     seen += usize::from(new);

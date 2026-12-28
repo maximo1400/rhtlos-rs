@@ -2081,6 +2081,20 @@ impl Scene {
         {
             return Some(p);
         }
+        // The crash's final frame drops the team of horses. The separate moving
+        // cart can appear a few ticks later, so hold the preceding pose until then.
+        if s.kind == SpriteKind::Target && s.anim_hold && s.anim == 160
+            && let Some(prefix) = s.object().name.strip_suffix("_b2")
+            && prefix.starts_with("chariot")
+            && let Some(last) = s.group().total_ticks().checked_sub(1)
+            && (last..=last + 5).contains(&tick.saturating_sub(s.anim_start))
+            && self.world.carts.carts.iter().any(|c| c.parts.iter().any(|part| {
+                let horse = &self.sprites[part.sprite];
+                horse.hidden && horse.object().name.strip_suffix("_cart") == Some(prefix)
+            }))
+        {
+            return s.placement_at(s.anim_start + last.saturating_sub(1));
+        }
         s.placement_at(tick)
     }
 

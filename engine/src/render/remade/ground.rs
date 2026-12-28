@@ -4,13 +4,14 @@
 //! outlines and bent by the wind twice, in the ground and half clear at the sprite's depth: both are always the
 //! same picture, and a tree never shows double. Sprites that are a still piece of the backdrop are cut anew too.
 
+use super::super::motion::Way;
 use super::super::{Camera, SceneRenderer};
 use super::ahead::{for_all, lock, threads, wide};
 use super::cache::{CacheKey, GroundCache, ground_key};
 use super::facing::Facings;
 use super::relight::{BAND as RELIGHT_BAND, SpanScratch, relight_all, relight_span, span_count};
 use super::water::{Water, is_water};
-use super::{Remade, Wind, is_checkered, pickups, swing};
+use super::{Remade, Wind, is_checkered, pickups, swing_on};
 use crate::formats::backdrop::{Image565, load_images};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT, rgb565_to_rgb888};
 use crate::scene::{Placement, Scene, SpriteKind};
@@ -630,18 +631,18 @@ impl Ground<'_> {
         self.water.contains(&frame) || self.facings.as_ref().is_some_and(|f| f.has(frame)) || self.pieces.iter().any(|p| p.frames.contains(&frame))
     }
 
-    pub(super) fn draw_piece<T: RenderTarget>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera, tick: u64) -> Result<bool> {
+    pub(super) fn draw_piece<T: RenderTarget>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera, tick: f64, way: Option<Way>) -> Result<bool> {
         if self.stream.as_ref().map_or(Ok(false), |s| s.draw(canvas, p, cam, tick))? {
             return Ok(true);
         }
         let Some(piece) = self.pieces.iter().find(|piece| piece.frames.contains(&p.bank_frame)) else { return Ok(false) };
-        piece.draw(canvas, p.bank_frame, cam, if piece.wind.is_some() { 0.5 } else { 1. })?;
+        piece.draw(canvas, p.bank_frame, way, cam, if piece.wind.is_some() { 0.5 } else { 1. })?;
         Ok(true)
     }
 }
 
 impl Piece<'_> {
-    fn draw<T: RenderTarget>(&self, canvas: &mut Canvas<T>, frame: u32, cam: &Camera, opacity: f32) -> Result<()> {
+    fn draw<T: RenderTarget>(&self, canvas: &mut Canvas<T>, frame: u32, way: Option<Way>, cam: &Camera, opacity: f32) -> Result<()> {
         let dst = cam.rect(self.world.x, self.world.y, self.world.w, self.world.h);
         let (vw, vh) = canvas.output_size()?;
         if dst.x >= vw as f32 || dst.y >= vh as f32 || dst.x + dst.w <= 0. || dst.y + dst.h <= 0. {
@@ -650,7 +651,9 @@ impl Piece<'_> {
         let tex = &self.tex[usize::from(cam.zoom <= 1.)];
         if let Some(wind) = &self.wind {
             let (first, last) = (*self.frames.start(), *self.frames.end());
-            let (vertices, indices) = wind.mesh(swing((frame - first) as usize, (last - first + 1) as usize), dst, opacity);
+            let next = way.map(|w| w.next).filter(|n| self.frames.contains(n)).map(|n| (n - first) as usize);
+            let swung = swing_on((frame - first) as usize, next, (last - first + 1) as usize, way);
+            let (vertices, indices) = wind.mesh(swung, dst, opacity);
             canvas.render_geometry(&vertices, Some(tex), &indices[..])?;
         } else {
             canvas.copy(tex, None, dst)?;
@@ -714,7 +717,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 continue;
             }
             if let Some(p) = scene.sprite_placement_at(piece.sprite, tick).filter(|p| piece.frames.contains(&p.bank_frame)) {
-                piece.draw(canvas, p.bank_frame, cam, 1.)?;
+                let way = Way::of(&scene.sprites[piece.sprite], tick, self.scenery_fraction);
+                piece.draw(canvas, p.bank_frame, way, cam, 1.)?;
             }
         }
         Ok(())

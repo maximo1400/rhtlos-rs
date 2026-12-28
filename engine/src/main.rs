@@ -2763,6 +2763,7 @@ impl<'tc, C> Session<'tc, C> {
         let view = ui.canvas.output_size()?;
         self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
         let ((mx, my), at, on_map) = self.point_out(hud);
+        self.renderer.scenery_fraction = (self.time / TICK_SECONDS).fract() as f32;
         profile::time(Stage::Scene, || -> Result<()> {
             for _ in 0..profile::scene_repeat() {
                 rhviewer::render::draw_scene(&mut self.renderer, ui, &self.scene, self.script.as_ref(), &self.cam, tick, dbg.opts)?;

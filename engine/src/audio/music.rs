@@ -1,7 +1,7 @@
 //! Mission music as in Game.exe (`0x413640`, `0x5a7ef0`, `0x5a7fb0`, `0x5a9420`) [bin].
 //!
-//! The mood is that of the worst off soldier. A worse mood starts its track at once; a better one waits until the
-//! track has played out, except when the last alarmed soldier is knocked out. Tracks follow each other without fades.
+//! The mood is that of the worst off soldier. A worse mood starts its track at once; a better one gets a short grace period
+//! so losing sight for a moment does not restart the soundtrack.
 
 use crate::actions::NpcState;
 use crate::ai::{main_state, sub};
@@ -12,6 +12,7 @@ use crate::scene::Scene;
 use crate::script::ScriptRuntime;
 use std::collections::HashMap;
 
+const RELAX_TICKS: u64 = 6000 / crate::anim::TICK_MS;
 /// A mood asked for weighs this much more, up to twice as much, and loses 1 each tick.
 const ASK: u16 = 0x80;
 
@@ -107,6 +108,7 @@ pub struct MissionMusic {
     alerts: HashMap<usize, u8>,
     /// Pick a track at the next look (`+0x27a`).
     choose: bool,
+    quieter_since: Option<u64>,
     tick: u64,
 }
 
@@ -122,6 +124,7 @@ impl MissionMusic {
             now: Some(MusicMood::Ambient),
             alerts: HashMap::new(),
             choose: false,
+            quieter_since: None,
             tick: 0,
         }
     }
@@ -172,14 +175,23 @@ impl MissionMusic {
     /// The soldiers' mood is `mood`; `fell`: one of the alarmed was knocked out since the last look (`0x4136df`).
     fn observe(&mut self, mood: MusicMood, fell: bool, forest: bool) {
         let before = self.now.replace(mood);
-        if before.is_none_or(|b| b == mood) {
-            return;
-        }
-        if mood == MusicMood::Ambient && fell {
-            self.weights = [0; 3];
-            self.weights[Self::slot(mood, forest)] = ASK;
-            self.choose = true;
+        let slot = Self::slot(mood, forest);
+        if slot < self.playing.index() {
+            let since = *self.quieter_since.get_or_insert(self.tick);
+            if (mood == MusicMood::Ambient && fell) || self.tick.saturating_sub(since) >= RELAX_TICKS {
+                self.weights = [0; 3];
+                self.weights[slot] = ASK;
+                self.choose = true;
+                self.quieter_since = None;
+                return;
+            }
         } else {
+            self.quieter_since = None;
+        }
+        if before.is_some_and(|b| b != mood) {
+            if slot > self.playing.index() {
+                self.weights = [0; 3];
+            }
             self.ask(mood, forest);
         }
     }
@@ -228,11 +240,12 @@ impl MissionMusic {
         let mood = [MusicMood::Ambient, MusicMood::Alarm, MusicMood::Fight][usize::from(worst)];
         let forest = scene.ai.forest;
         self.observe(mood, fell, forest);
+        let fade = if self.choose && mood < self.playing { 1.0 } else { 0.0 };
         if audio.music_ended() {
             self.ended(forest);
         }
         if let Some(track) = self.next_track()
-            && let Err(e) = audio.play_music_with_crossfade(&track, 0.0, false)
+            && let Err(e) = audio.play_music_with_crossfade(&track, fade, false)
         {
             eprintln!("warning: mission music {track:?}: {e:#}");
         }
@@ -252,9 +265,25 @@ mod tests {
         ]
     }
 
-    /// Worse at once; better when the track is over, or at once if the last fighter was knocked out.
     #[test]
-    fn a_worse_mood_cuts_in_and_calm_waits_for_the_end_of_the_track() {
+    fn renewed_fighting_resets_the_cooldown_even_after_loading() {
+        use MusicMood::*;
+        let mut m = MissionMusic::from_restored(sample_tracks(), Some("Cast_Fight"), [0, 0, 255], 10);
+        m.observe(Ambient, false, false);
+        m.tick += RELAX_TICKS - 1;
+        m.observe(Fight, false, false);
+        assert_eq!(m.next_track(), None);
+        m.tick += 1;
+        m.observe(Alarm, false, false);
+        assert_eq!(m.next_track(), None);
+        m.tick += RELAX_TICKS;
+        m.observe(Ambient, false, false);
+        assert_eq!(m.next_track().as_deref(), Some("Lincoln_D"));
+    }
+
+    /// A track can end during the grace period. The last knockout still switches immediately.
+    #[test]
+    fn escalation_track_end_and_last_knockout() {
         use MusicMood::*;
         let mut m = MissionMusic::new(sample_tracks());
         m.observe(Alarm, false, false);

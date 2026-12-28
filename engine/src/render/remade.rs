@@ -18,6 +18,7 @@ mod props;
 mod relight;
 mod water;
 
+use super::motion::Way;
 use super::{Camera, SceneRenderer};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT};
 use crate::scene::{Placement, Scene};
@@ -148,6 +149,12 @@ impl Object {
 /// How far a tree has swung in one of its frames.
 fn swing(phase: usize, phases: usize) -> f32 {
     phase as f32 / (phases - 1).max(1) as f32
+}
+
+/// The same between two of its frames.
+fn swing_on(phase: usize, next: Option<usize>, phases: usize, way: Option<Way>) -> f32 {
+    let now = swing(phase, phases);
+    way.zip(next).map_or(now, |(w, n)| w.lerp(now, swing(n, phases)))
 }
 
 /// The object and sway phase a bank frame belongs to.
@@ -381,9 +388,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     }
 
     /// Draw a placed frame's new picture. `false`: it has none.
-    pub(super) fn draw_remade<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera, tick: u64) -> Result<bool> {
+    pub(super) fn draw_remade<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera, tick: u64, way: Option<Way>) -> Result<bool> {
         let Some(remade) = &self.remade else { return Ok(false) };
-        if remade.ground.as_ref().map_or(Ok(false), |g| g.draw_piece(canvas, p, cam, tick))? {
+        if remade.ground.as_ref().map_or(Ok(false), |g| g.draw_piece(canvas, p, cam, tick as f64 + f64::from(self.scenery_fraction), way))? {
             return Ok(true);
         }
         if self.draw_prop(&remade.props, canvas, p, cam)? {
@@ -403,10 +410,12 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let o = &OBJECTS[i];
         let (dx, dy) = o.shift[phase];
         let dst = cam.rect((p.x - dx) as f32, (p.y - dy) as f32, o.size.0 as f32, o.size.1 as f32);
-        if phase == 0 {
+        let next = way.map(|w| w.next).and_then(find).filter(|n| n.0 == i);
+        let swung = swing_on(phase, next.map(|n| n.1), PHASES, way);
+        if swung == 0. {
             canvas.copy(tex, None, dst)?;
         } else {
-            let (vertices, indices) = o.wind().mesh(swing(phase, PHASES), dst, 1.);
+            let (vertices, indices) = o.wind().mesh(swung, dst, 1.);
             canvas.render_geometry(&vertices, Some(tex), &indices[..])?;
         }
         super::profile::copies(1);
@@ -488,7 +497,7 @@ mod tests {
                 let mut shot = |on| {
                     r.set_remade_art(on, &scene);
                     let p = scene.sprite_placement_at(i, tick).unwrap();
-                    assert_eq!(r.draw_remade(&mut canvas, &p, &cam, tick).unwrap(), on);
+                    assert_eq!(r.draw_remade(&mut canvas, &p, &cam, tick, None).unwrap(), on);
                     r.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default()).unwrap();
                     canvas.read_pixels(None).unwrap().with_lock(|px| px.to_vec())
                 };

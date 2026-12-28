@@ -34,6 +34,10 @@ fn size(tex: &FrameTex<'_>) -> usize {
 }
 
 impl Cache<'_> {
+    pub(super) fn complete_group(&self, group: &crate::formats::rhs::RhsGroup) -> bool {
+        group.frames.iter().all(|f| self.people.1.contains(&f.bank_frame))
+    }
+
     pub(super) fn clear(&mut self) {
         self.frames.clear();
         self.bytes = 0;
@@ -133,7 +137,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let Some(cache) = &mut self.hd_characters else {
             return false;
         };
-        let remade = key.style == Style::Character && cache.people.1.contains(&key.frame);
+        let remade = !key.original_group && key.style == Style::Character && cache.people.1.contains(&key.frame);
         let on = match key.style {
             Style::Character | Style::Target => cache.characters,
             Style::ElementSoft | Style::ElementHard => cache.scenery,

@@ -194,7 +194,7 @@ mod tests {
             let mut shot = |on| {
                 r.set_remade_art(on, &scene);
                 r.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
-                r.draw_remade(&mut canvas, &p, &cam, 0).unwrap()
+                r.draw_remade(&mut canvas, &p, &cam, 0, None).unwrap()
             };
             assert!(!shot(false) && shot(true), "{}", scene.sprites[i].label);
         }
@@ -204,7 +204,7 @@ mod tests {
             for f in [t.1, t.1 + t.2 - 1] {
                 let p = Placement { bank_frame: f, x: 40, y: 40, ..scene.sprite_placement_at(0, 0).unwrap() };
                 for zoom in [1., 2.] {
-                    assert!(r.draw_remade(&mut canvas, &p, &Camera::centered_on((60., 60.), (200, 200), zoom), 0).unwrap(), "{} {f}", t.0);
+                    assert!(r.draw_remade(&mut canvas, &p, &Camera::centered_on((60., 60.), (200, 200), zoom), 0, None).unwrap(), "{} {f}", t.0);
                 }
             }
         }

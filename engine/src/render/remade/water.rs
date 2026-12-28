@@ -111,10 +111,10 @@ pub(super) struct Water<'tc> {
 
 impl Water<'_> {
     /// `false`: not water.
-    pub(super) fn draw<T: RenderTarget>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera, tick: u64) -> Result<bool> {
+    pub(super) fn draw<T: RenderTarget>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera, tick: f64) -> Result<bool> {
         let Some(part) = self.parts.iter().find(|part| part.frames.contains(&p.bank_frame)) else { return Ok(false) };
         let level = usize::from(cam.zoom <= 1.);
-        let (vertices, indices) = part.mesh(cam, tick as f64 * TICK_SECONDS);
+        let (vertices, indices) = part.mesh(cam, tick * TICK_SECONDS);
         canvas.render_geometry(&vertices, Some(&part.water[level]), &indices[..])?;
         let vertices: Vec<_> = part.corners.iter().map(|c| part.vertex(c, (0., 0.), 1., cam)).collect();
         canvas.render_geometry(&vertices, Some(&part.still[level]), &part.cells[..])?;
@@ -313,7 +313,7 @@ mod tests {
                 canvas.clear();
                 for &i in &sprites {
                     let p = scene.sprite_placement_at(i, tick).unwrap();
-                    assert!(r.draw_remade(&mut canvas, &p, &cam, tick).unwrap());
+                    assert!(r.draw_remade(&mut canvas, &p, &cam, tick, None).unwrap());
                 }
                 canvas.read_pixels(None).unwrap().with_lock(|px| px.as_chunks::<4>().0.to_vec())
             };

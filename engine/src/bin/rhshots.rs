@@ -199,6 +199,7 @@ fn main() -> Result<()> {
     }
     let sys = cursor.map(|_| rhviewer::text::TextSystem::load(&gd)).transpose()?;
     let tick = (time / TICK_SECONDS) as u64;
+    let fraction = (time / TICK_SECONDS).fract() as f32;
     for arg in &pos {
         // MISSION or MISSION@X,Y (explicit view centre).
         let (m, at) = match arg.split_once('@') {
@@ -315,6 +316,7 @@ fn main() -> Result<()> {
             let mut canvas = Canvas::from_surface(surface)?;
             let creator = canvas.texture_creator();
             let mut r = SceneRenderer::new(&creator, &bank, &scene)?;
+            r.scenery_fraction = fraction;
             r.occlusion = on;
             r.lighting = on;
             r.stronger_shadows = suffix == "strong";

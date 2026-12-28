@@ -480,7 +480,8 @@ impl Audio {
         if matches!(index, 1 | 2) {
             self.stop_music(0.0);
         }
-        let voice = self.play_file(&path, 1.0, 0.0, false)?;
+        let gain = if index == jingle::MONEY { 0.32 } else { 1.0 };
+        let voice = self.play_file(&path, gain, 0.0, false)?;
         self.jingle = Some(voice);
         Ok(voice)
     }

@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 mod hd;
 mod characters;
 mod remade;
+mod motion;
 pub mod profile;
 mod informer;
 pub use informer::{draw_informer_marks, draw_informer_marks_with_options, informer_targets};
@@ -172,6 +173,7 @@ struct SpriteInfo {
 /// their map position and outline toggle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct FrameKey {
+    original_group: bool,
     frame: u32,
     style: Style,
     tinted: bool,
@@ -507,6 +509,8 @@ pub struct SceneRenderer<'tc, C> {
     mask_index: MaskIndex,
     /// Frames drawn so far (masked-cache ageing).
     draws: u64,
+    /// Share of the current tick that has passed, for scenery drawn between its pictures ([`motion`]) **[eng]**.
+    pub scenery_fraction: f32,
     scratch: Scratch,
     mode: u32,
     /// Draw hidden parts of characters as a silhouette outline (`FUN_005bc3c0`) instead of
@@ -715,6 +719,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             masks,
             mask_index: MaskIndex::new(&scene.level),
             draws: 0,
+            scenery_fraction: 0.0,
             scratch: Scratch::default(),
             mode: scene.mission.mode,
             outlines: false,
@@ -1220,6 +1225,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             // instead of `+0x154`): the outline colour `actor+0x94` stays, so soldiers keep a red outline and civilians a
             // blue one behind cover [bin].
             let character = si.style == Style::Character;
+            let motion = motion::Motion::sample(s, self.bank, tick, self.scenery_fraction, dst);
             sc.masks.clear();
             let mut tinted = false;
             if character {
@@ -1236,7 +1242,14 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 tinted = tints && self.lighting && !occlusion::in_lit_zone(&scene.level, self.mode, si.layer, feet);
             }
             let outline_color = self.color_palette.outline_rgb565(si.outline);
+            // Where a pack lacks part of a movement, all of it stays the original: nobody changes his looks halfway.
+            let original_group = character
+                && self.hd_characters.as_ref().is_some_and(|cache| {
+                    let group = s.walk_state(tick).map_or(s.group, |w| w.group);
+                    !cache.complete_group(&s.object().groups[group])
+                });
             let key = FrameKey {
+                original_group,
                 frame: p.bank_frame,
                 style: si.style,
                 tinted,
@@ -1248,7 +1261,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             };
             // Of characters, only a hero under a leaf pile has a new picture: a pile like the one he lies in, which is
             // never cut off by what stands before it either.
-            let tex = if (!character || sc.masks.is_empty() || remade::is_pile(p.bank_frame)) && self.draw_remade(canvas, &p, cam, tick)? {
+            let tex = if (!character || sc.masks.is_empty() || remade::is_pile(p.bank_frame)) && self.draw_remade(canvas, &p, cam, tick, motion::Way::of(s, tick, self.scenery_fraction))? {
                 None
             } else if self.prepare_hd_character(key, &sc.masks, cam.zoom) {
                 Some(&self.hd_characters.as_ref().unwrap().frames[&key].0)
@@ -1268,9 +1281,26 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 Some(&self.frames[&key])
             };
             // Shadow and colour pixels are disjoint, so the two passes equal the original single blit.
-            for t in tex.iter().flat_map(|x| [&x.shadow, &x.color].into_iter().flatten()) {
-                canvas.copy(t, None, dst).map_err(|e| anyhow!("{e}"))?;
+            let fade = motion.fade.filter(|_| tex.is_some());
+            let [colour, shadow] = fade.map_or([1.; 2], |f| f.now);
+            for (t, opacity) in tex.iter().flat_map(|x| [(&x.shadow, shadow), (&x.color, colour)]) {
+                let Some(t) = t else { continue };
+                motion.copy(canvas, t, opacity)?;
                 profile::copies(1);
+            }
+            if let Some(fade) = fade {
+                let key = FrameKey { frame: fade.next, ..key };
+                if !self.frames.contains_key(&key)
+                    && let Some(tex) = self.build(key, &[])
+                {
+                    self.frames.insert(key, tex);
+                }
+                let [colour, shadow] = fade.then;
+                for (t, opacity) in self.frames.get(&key).iter().flat_map(|x| [(&x.shadow, shadow), (&x.color, colour)]) {
+                    let Some(t) = t.as_ref().filter(|_| opacity > 0.) else { continue };
+                    motion::quad(canvas, t, fade.dst, fade.corners, opacity)?;
+                    profile::copies(1);
+                }
             }
             self.draw_leaves_over_water(canvas, scene, &p, cam, tick)?;
             if let Some(opacity) = outline {
@@ -1303,7 +1333,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             self.draw_occluded_outlines(canvas, cam, &sc.veiled, &sc.scenery)?;
             // The outlines must not hide what is to be shot at.
             for (key, p, dst) in &sc.marks {
-                if !self.draw_remade(canvas, p, cam, tick)?
+                if !self.draw_remade(canvas, p, cam, tick, None)?
                     && let Some(FrameTex { src, color: Some(t), .. }) = self.frames.get(key)
                 {
                     canvas.copy(t, Some(*src), *dst).map_err(|e| anyhow!("{e}"))?;

@@ -2305,6 +2305,11 @@ fn embtut_crusher_and_horses_follow_the_script_timers() {
         }
         let hidden = parts.iter().all(|&s| m.scene.sprites[s].hidden);
         let c = &m.scene.world.carts.carts[0];
+        if shown.is_none() && hidden && t >= 170 {
+            let crash = m.sprite(69);
+            let frame = m.scene.sprite_placement_at(crash, t).unwrap().bank_frame;
+            assert_ne!(frame, 1042, "horses vanished before the cart appeared at tick {t}");
+        }
         match shown {
             None if hidden => assert_eq!(c.pos, start, "tick {t}: a cart off the map does not move"),
             None => shown = Some(t),
@@ -2994,4 +2999,19 @@ fn the_confession_scene_lets_robin_out() {
     assert!(!m.scene.sprites[robin].hidden);
     let p = m.scene.feet_of(robin);
     assert!((p.0 - 2150.0).hypot(p.1 - 967.0) < 30.0, "{p:?}");
+}
+
+#[test]
+fn s03_speak_to_peter_then_report_back_to_his_mother() {
+    let Some(mut m) = running("S03_FoB_MP", 5) else { return };
+    let robin = m.robin();
+    for actor in [30, 28, 30] {
+        let npc = m.sprite(actor);
+        m.place_near(robin, npc, (15.0, 0.0));
+        m.scene.order_take_npc_scroll(robin, npc).unwrap();
+        m.run(25);
+    }
+    for text in [4, 5] {
+        assert!(m.rt.host.objectives.iter().any(|o| o.text == text && o.done));
+    }
 }

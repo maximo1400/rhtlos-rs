@@ -911,7 +911,7 @@ impl GameplayAudio {
                     Missile::Apple => sfx_id::APPLE_LAND,
                     Missile::Purse => {
                         let mat = scene.ai.materials.at(pos) as usize;
-                        self.action_sfx(None, sfx_id::purse_burst_sfx(mat), pos, 1.0, tick);
+                        self.action_sfx(None, sfx_id::purse_burst_sfx(mat), pos, 0.32, tick);
                         sfx_id::PURSE_LAND
                     }
                     Missile::Nest => sfx_id::WASPS_NEST,
@@ -919,7 +919,8 @@ impl GameplayAudio {
                     // Coins and arrows have none (`0x4b8da0`) [bin].
                     Missile::Coin | Missile::Arrow => return,
                 };
-                self.action_sfx(None, sfx, pos, 1.0, tick);
+                let gain = if sfx == sfx_id::PURSE_LAND { 0.32 } else { 1.0 };
+                self.action_sfx(None, sfx, pos, gain, tick);
             }
             ActionEvent::Strike { by, target, parried, health, .. } => {
                 let pos = sprite_pos(scene, target)
@@ -986,7 +987,7 @@ impl GameplayAudio {
             }
             ActionEvent::Stole { by, .. } => {
                 if let Some(pos) = sprite_pos(scene, by) {
-                    self.action_sfx(Some(by), sfx_id::PURSE_LAND, pos, 0.65, tick);
+                    self.action_sfx(Some(by), sfx_id::PURSE_LAND, pos, 0.21, tick);
                     self.hero_bark(by, pc_sit::LOOT_BODY, pos, tick);
                 }
             }
