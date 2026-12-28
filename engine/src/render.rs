@@ -185,6 +185,118 @@ struct FrameKey {
     masked: Option<(i32, i32, u16, u16, bool)>,
 }
 
+impl FrameKey {
+    fn frame_unmasked(self) -> Self {
+        Self { masked: None, ..self }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PrepEnv {
+    mode: u32,
+    remade_on: bool,
+    linear: bool,
+}
+
+/// CPU-prepared RGBA buffers ready to be uploaded as SDL textures on the render thread.
+struct PreparedFrame {
+    w: u32,
+    h: u32,
+    color: Option<Vec<u8>>,
+    shadow: Option<((u32, u32), Vec<u8>)>,
+}
+
+impl PreparedFrame {
+    fn bytes(&self) -> usize {
+        self.color.as_ref().map_or(0, Vec::len) + self.shadow.as_ref().map_or(0, |(_, v)| v.len())
+    }
+}
+
+/// Pure-CPU pixel preparation for a frame (tint, masks, RGBA conversion, edge softening, smooth shadow).
+fn prepare_frame_pixels<const SCALE: i32>(
+    env: PrepEnv,
+    key: FrameKey,
+    masks: &[&DecodedMask],
+    calm_water: Option<&[u8]>,
+    (w, h, mut px): (u32, u32, Vec<u16>),
+) -> Option<PreparedFrame> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mended = env.remade_on && key.style != Style::Character && remade::moving::has(key.frame);
+    let lighting = key.lighting;
+    if key.tinted
+        && let Some(t) = occlusion::tint_for_mode(env.mode)
+    {
+        px.iter_mut().for_each(|c| *c = occlusion::tint_pixel(*c, t));
+    } else if mended && remade::moving::by_day(key.frame) {
+        px.iter_mut().for_each(|c| *c = remade::moving::dimmed(*c, env.mode));
+    }
+    if let Some((fx, fy, _, outline, outlines_enabled)) = key.masked {
+        let col = outlines_enabled.then_some(outline);
+        for m in masks {
+            occlusion::apply_mask_scaled::<SCALE>(&mut px, w as i32, h as i32, fx, fy, m, col);
+        }
+    }
+    let banner = mended && remade::moving::has_wall(key.frame);
+    let soft = lighting && key.transparent_shadows && (key.style != Style::ElementHard || banner);
+    let hard_shadow = (lighting && !soft).then(|| occlusion::shadow_color(env.mode));
+    let mut rgba = Vec::with_capacity(px.len() * 4);
+    let shade = ((occlusion::shadow_factor(env.mode, key.blipped) * 255 + 128) / 256) as u8;
+    let shade = if key.stronger_shadows {
+        (u32::from(shade) * u32::from(STRONGER_SHADOW_MOD) / 152) as u8
+    } else {
+        shade
+    };
+    let any_shadow = soft && px.contains(&KEY_SHADOW);
+    let will_smooth_shadow = any_shadow && env.remade_on && env.linear && (key.style == Style::Character || banner);
+    let build_raw_shadow = any_shadow && !will_smooth_shadow;
+    let mut shadow = Vec::with_capacity(if build_raw_shadow { px.len() * 4 } else { 0 });
+    for &c in &px {
+        let out = match (c, hard_shadow) {
+            (KEY_SHADOW, Some(sc)) => {
+                let [r, g, b] = rgb565_to_rgb888(sc);
+                [r, g, b, 255]
+            }
+            (KEY_SHADOW, None) if soft => [0, 0, 0, 0],
+            _ => sprite_pixel_rgba(c),
+        };
+        rgba.extend_from_slice(&out);
+        if build_raw_shadow {
+            let s = if c == KEY_SHADOW { shade } else { 255 };
+            shadow.extend_from_slice(&[s, s, s, 255]);
+        }
+    }
+    if env.remade_on
+        && matches!(key.style, Style::ElementSoft | Style::ElementHard)
+        && remade::is_checkered(&px, w as usize, SCALE as usize)
+    {
+        remade::smooth_checker(&mut rgba, w as usize, SCALE as usize);
+    }
+    if let Some(calm) = calm_water.filter(|c| c.len() == rgba.len()) {
+        rgba.copy_from_slice(calm);
+    }
+    let any_color = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
+    if any_color && env.linear {
+        bleed_transparent_rgb(&mut rgba, w, h);
+        if SCALE == 2 && (matches!(key.style, Style::Character | Style::Target) || mended) {
+            characters::soften_edges(&mut rgba, &mut shadow, w as usize);
+        }
+    }
+    let mut shadow_size = (w, h);
+    if will_smooth_shadow {
+        let k = 2 / SCALE as usize;
+        shadow = characters::smooth_shadow(&px, w as usize, k, shade);
+        shadow_size = (w * k as u32, h * k as u32);
+    }
+    Some(PreparedFrame {
+        w,
+        h,
+        color: any_color.then_some(rgba),
+        shadow: any_shadow.then_some((shadow_size, shadow)),
+    })
+}
+
 /// Colour texture plus an optional multiply (`BlendMode::Mod`) texture for translucent shadows.
 struct FrameTex<'tc> {
     src: FRect,
@@ -287,6 +399,7 @@ struct Scratch {
     baked: Vec<usize>,
     sorted: Vec<(usize, DrawItem)>,
     rest: Vec<(usize, DrawItem)>,
+    near: Vec<(usize, Placement)>,
     masks: Vec<usize>,
     veiled: Vec<Veiled>,
     scenery: Vec<(usize, Placement)>,
@@ -378,55 +491,43 @@ fn bleed_transparent_rgb(rgba: &mut [u8], w: u32, h: u32) {
         return;
     }
     let px = rgba.as_chunks_mut::<4>().0;
-    if px.iter().all(|p| p[3] != 0) {
+    // Per-row opaque [min_x, max_x] span; rows with no opaque pixels have min_x == wu.
+    // Only a == 0 pixels' RGB is written, and only a != 0 pixels' RGB is read, so we work in place.
+    let mut spans = Vec::with_capacity(hu);
+    let mut any_transparent = false;
+    let mut any_opaque = false;
+    for row in px.chunks_exact(wu) {
+        let first = row.iter().position(|p| p[3] != 0);
+        if let Some(lo) = first {
+            let hi = row.iter().rposition(|p| p[3] != 0).unwrap();
+            any_opaque = true;
+            if lo > 0 || hi + 1 < wu || row[lo..=hi].iter().any(|p| p[3] == 0) {
+                any_transparent = true;
+            }
+            spans.push((lo, hi));
+        } else {
+            any_transparent = true;
+            spans.push((wu, 0));
+        }
+    }
+    if !any_transparent || !any_opaque {
         return;
     }
-    let src = px.to_vec();
-    let add = |sum: &mut [u32; 3], count: &mut u32, p: [u8; 4]| {
+    #[inline(always)]
+    fn add(sum: &mut [u32; 3], count: &mut u32, p: [u8; 4]) {
         if p[3] != 0 {
             sum[0] += u32::from(p[0]);
             sum[1] += u32::from(p[1]);
             sum[2] += u32::from(p[2]);
             *count += 1;
         }
-    };
-    // Interior rows without bounds checks.
-    if wu >= 3 && hu >= 3 {
-        for y in 1..hu - 1 {
-            let row = y * wu;
-            let (up, cur, dn) = (&src[row - wu..row], &src[row..row + wu], &src[row + wu..row + 2 * wu]);
-            let dst = &mut px[row..row + wu];
-            for x in 1..wu - 1 {
-                if cur[x][3] != 0 {
-                    continue;
-                }
-                let mut sum = [0u32; 3];
-                let mut count = 0u32;
-                add(&mut sum, &mut count, cur[x - 1]);
-                add(&mut sum, &mut count, cur[x + 1]);
-                add(&mut sum, &mut count, up[x]);
-                add(&mut sum, &mut count, dn[x]);
-                if count == 0 {
-                    add(&mut sum, &mut count, up[x - 1]);
-                    add(&mut sum, &mut count, up[x + 1]);
-                    add(&mut sum, &mut count, dn[x - 1]);
-                    add(&mut sum, &mut count, dn[x + 1]);
-                }
-                if count > 0 {
-                    dst[x][0] = (sum[0] / count) as u8;
-                    dst[x][1] = (sum[1] / count) as u8;
-                    dst[x][2] = (sum[2] / count) as u8;
-                }
-            }
-        }
     }
-    // Border pixels (or tiny images).
-    let (wi, hi) = (w as i32, h as i32);
     const CARDINAL: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
     const DIAGONAL: [(i32, i32); 4] = [(-1, -1), (1, -1), (-1, 1), (1, 1)];
-    let mut border = |x: usize, y: usize| {
+    let (wi, hi_i) = (w as i32, h as i32);
+    let border = |px: &mut [[u8; 4]], x: usize, y: usize| {
         let idx = y * wu + x;
-        if src[idx][3] != 0 {
+        if px[idx][3] != 0 {
             return;
         }
         let (xi, yi) = (x as i32, y as i32);
@@ -434,15 +535,15 @@ fn bleed_transparent_rgb(rgba: &mut [u8], w: u32, h: u32) {
         let mut count = 0u32;
         for &(dx, dy) in &CARDINAL {
             let (nx, ny) = (xi + dx, yi + dy);
-            if nx >= 0 && nx < wi && ny >= 0 && ny < hi {
-                add(&mut sum, &mut count, src[ny as usize * wu + nx as usize]);
+            if nx >= 0 && nx < wi && ny >= 0 && ny < hi_i {
+                add(&mut sum, &mut count, px[ny as usize * wu + nx as usize]);
             }
         }
         if count == 0 {
             for &(dx, dy) in &DIAGONAL {
                 let (nx, ny) = (xi + dx, yi + dy);
-                if nx >= 0 && nx < wi && ny >= 0 && ny < hi {
-                    add(&mut sum, &mut count, src[ny as usize * wu + nx as usize]);
+                if nx >= 0 && nx < wi && ny >= 0 && ny < hi_i {
+                    add(&mut sum, &mut count, px[ny as usize * wu + nx as usize]);
                 }
             }
         }
@@ -452,20 +553,72 @@ fn bleed_transparent_rgb(rgba: &mut [u8], w: u32, h: u32) {
             px[idx][2] = (sum[2] / count) as u8;
         }
     };
-    if wu < 3 || hu < 3 {
-        for y in 0..hu {
-            for x in 0..wu {
-                border(x, y);
+    let row_span = |y: usize| -> Option<(usize, usize)> {
+        let mut lo = wu;
+        let mut hi = 0;
+        for ny in y.saturating_sub(1)..=(y + 1).min(hu - 1) {
+            let (a, b) = spans[ny];
+            if a < wu {
+                lo = lo.min(a);
+                hi = hi.max(b);
             }
         }
-    } else {
-        for x in 0..wu {
-            border(x, 0);
-            border(x, hu - 1);
+        (lo < wu).then(|| (lo.saturating_sub(1), (hi + 1).min(wu - 1)))
+    };
+    if wu < 3 || hu < 3 {
+        for y in 0..hu {
+            let Some((x_lo, x_hi)) = row_span(y) else { continue };
+            for x in x_lo..=x_hi {
+                border(px, x, y);
+            }
         }
-        for y in 1..hu - 1 {
-            border(0, y);
-            border(wu - 1, y);
+        return;
+    }
+    if let Some((x_lo, x_hi)) = row_span(0) {
+        for x in x_lo..=x_hi {
+            border(px, x, 0);
+        }
+    }
+    for y in 1..hu - 1 {
+        let Some((x_lo, x_hi)) = row_span(y) else { continue };
+        if x_lo == 0 {
+            border(px, 0, y);
+        }
+        let row = y * wu;
+        for x in x_lo.max(1)..=x_hi.min(wu - 2) {
+            let idx = row + x;
+            if px[idx][3] != 0 {
+                continue;
+            }
+            let (l, r, u, d) = (px[idx - 1], px[idx + 1], px[idx - wu], px[idx + wu]);
+            let mut sum = [0u32; 3];
+            let mut count = 0u32;
+            if (l[3] | r[3] | u[3] | d[3]) != 0 {
+                add(&mut sum, &mut count, l);
+                add(&mut sum, &mut count, r);
+                add(&mut sum, &mut count, u);
+                add(&mut sum, &mut count, d);
+            } else {
+                let (ul, ur, dl, dr) = (px[idx - wu - 1], px[idx - wu + 1], px[idx + wu - 1], px[idx + wu + 1]);
+                if (ul[3] | ur[3] | dl[3] | dr[3]) == 0 {
+                    continue;
+                }
+                add(&mut sum, &mut count, ul);
+                add(&mut sum, &mut count, ur);
+                add(&mut sum, &mut count, dl);
+                add(&mut sum, &mut count, dr);
+            }
+            px[idx][0] = (sum[0] / count) as u8;
+            px[idx][1] = (sum[1] / count) as u8;
+            px[idx][2] = (sum[2] / count) as u8;
+        }
+        if x_hi == wu - 1 {
+            border(px, wu - 1, y);
+        }
+    }
+    if let Some((x_lo, x_hi)) = row_span(hu - 1) {
+        for x in x_lo..=x_hi {
+            border(px, x, hu - 1);
         }
     }
 }
@@ -495,6 +648,9 @@ pub struct SceneRenderer<'tc, C> {
     /// The option's last requested state (a missing pack is not looked up again until it changes).
     hd_requested: bool,
     hd_characters: Option<characters::Cache<'tc>>,
+    pack_reader: crate::hdcharacters::PackReader,
+    mended_root: Option<Option<PathBuf>>,
+    frame_prep: Option<characters::FramePrep>,
     remade: Option<remade::Remade<'tc>>,
     frames: FastMap<FrameKey, FrameTex<'tc>>,
     /// Masked frames with the draw count they were last drawn at and the masks cut out of them: a
@@ -710,6 +866,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             hd: None,
             hd_requested: false,
             hd_characters: None,
+            pack_reader: crate::hdcharacters::PackReader::default(),
+            mended_root: None,
+            frame_prep: None,
             remade: None,
             frames: FastMap::default(),
             masked: FastMap::default(),
@@ -799,6 +958,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if let Some(c) = &mut self.hd_characters {
             c.clear();
         }
+        self.reset_frame_prep();
         self.masked.clear();
         self.hidden.clear();
         self.rings.clear();
@@ -964,85 +1124,48 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Ok(())
     }
 
+    fn prep_env(&self) -> PrepEnv {
+        PrepEnv {
+            mode: self.mode,
+            remade_on: self.remade.is_some(),
+            linear: self.filter == ScaleMode::Linear,
+        }
+    }
+
     /// Whether the frame is an animal, flag, cart, sign or the like, whose looks are mended.
     fn is_mended(&self, key: FrameKey) -> bool {
         self.remade.is_some() && key.style != Style::Character && remade::moving::has(key.frame)
     }
 
-    fn build(&self, key: FrameKey, masks: &[usize]) -> Option<FrameTex<'tc>> {
-        if self.is_mended(key)
-            && let Some(mut frame) = remade::moving::doubled(self.bank, key.frame)
+    fn build(&mut self, key: FrameKey, masks: &[usize]) -> Option<FrameTex<'tc>> {
+        if key.masked.is_none()
+            && masks.is_empty()
+            && self.remade.as_ref().is_none_or(|r| r.calm_water(key.frame).is_none())
+            && let Some(characters::PrepOut::BasePrepared(opt)) = self
+                .frame_prep
+                .as_ref()
+                .and_then(|p| p.take_or_wait(characters::PrepJob::BasePrepared(key)))
         {
-            remade::moving::free_shadow(key.frame, frame.0 as usize, &mut frame.2);
-            return self.upload_frame::<2>(key, masks, frame);
+            return opt.and_then(|prep| self.upload_prepared(prep));
+        }
+        let mended = self.is_mended(key);
+        if mended {
+            let root = self.mended_root.get_or_insert_with(crate::hdpack::default_root).clone();
+            if let Some(root) = root.as_deref()
+                && let Some(mut frame) = remade::moving::doubled_with(&mut self.pack_reader, root, self.bank, key.frame)
+            {
+                remade::moving::free_shadow(key.frame, frame.0 as usize, &mut frame.2);
+                return self.upload_frame::<2>(key, masks, frame);
+            }
         }
         let mut frame = self.bank.decode_565(key.frame).map_err(|e| eprintln!("warning: frame {}: {e:#}", key.frame)).ok()?;
-        if self.is_mended(key) {
+        if mended {
             remade::moving::free_shadow(key.frame, frame.0 as usize, &mut frame.2);
         }
         self.upload_frame::<1>(key, masks, frame)
     }
 
-    fn upload_frame<const SCALE: i32>(
-        &self, key: FrameKey, masks: &[usize], (w, h, mut px): (u32, u32, Vec<u16>),
-    ) -> Option<FrameTex<'tc>> {
-        if w == 0 || h == 0 {
-            return None;
-        }
-        let lighting = key.lighting;
-        if key.tinted && let Some(t) = occlusion::tint_for_mode(self.mode) {
-            px.iter_mut().for_each(|c| *c = occlusion::tint_pixel(*c, t));
-        } else if self.is_mended(key) && remade::moving::by_day(key.frame) {
-            px.iter_mut().for_each(|c| *c = remade::moving::dimmed(*c, self.mode));
-        }
-        if let Some((fx, fy, _, outline, outlines_enabled)) = key.masked {
-            let col = outlines_enabled.then_some(outline);
-            for m in masks.iter().filter_map(|&i| self.masks.get(i)?.as_ref()) {
-                occlusion::apply_mask_scaled::<SCALE>(&mut px, w as i32, h as i32, fx, fy, m, col);
-            }
-        }
-        let banner = self.is_mended(key) && remade::moving::has_wall(key.frame);
-        let soft = lighting && key.transparent_shadows && (key.style != Style::ElementHard || banner);
-        let hard_shadow = (lighting && !soft).then(|| occlusion::shadow_color(self.mode));
-        let mut rgba = Vec::with_capacity(px.len() * 4);
-        let shade = ((occlusion::shadow_factor(self.mode, key.blipped) * 255 + 128) / 256) as u8;
-        let shade = if key.stronger_shadows { (u32::from(shade) * u32::from(STRONGER_SHADOW_MOD) / 152) as u8 } else { shade };
-        let any_shadow = soft && px.contains(&KEY_SHADOW);
-        let mut shadow = Vec::with_capacity(if any_shadow { px.len() * 4 } else { 0 });
-        for &c in &px {
-            let out = match (c, hard_shadow) {
-                (KEY_SHADOW, Some(sc)) => {
-                    let [r, g, b] = rgb565_to_rgb888(sc);
-                    [r, g, b, 255]
-                }
-                (KEY_SHADOW, None) if soft => [0, 0, 0, 0],
-                _ => sprite_pixel_rgba(c),
-            };
-            rgba.extend_from_slice(&out);
-            if any_shadow {
-                let s = if c == KEY_SHADOW { shade } else { 255 };
-                shadow.extend_from_slice(&[s, s, s, 255]);
-            }
-        }
-        if self.remade.is_some() && matches!(key.style, Style::ElementSoft | Style::ElementHard) && remade::is_checkered(&px, w as usize, SCALE as usize) {
-            remade::smooth_checker(&mut rgba, w as usize, SCALE as usize);
-        }
-        if let Some(calm) = self.remade.as_ref().and_then(|r| r.calm_water(key.frame)).filter(|c| c.len() == rgba.len()) {
-            rgba.copy_from_slice(calm);
-        }
-        let any_color = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
-        if any_color && self.filter == ScaleMode::Linear {
-            bleed_transparent_rgb(&mut rgba, w, h);
-            if SCALE == 2 && (matches!(key.style, Style::Character | Style::Target) || self.is_mended(key)) {
-                characters::soften_edges(&mut rgba, &mut shadow, w as usize);
-            }
-        }
-        let mut shadow_size = (w, h);
-        if any_shadow && self.remade.is_some() && self.filter == ScaleMode::Linear && (key.style == Style::Character || banner) {
-            let k = 2 / SCALE as usize;
-            shadow = characters::smooth_shadow(&px, w as usize, k, shade);
-            shadow_size = (w * k as u32, h * k as u32);
-        }
+    fn upload_prepared(&self, prep: PreparedFrame) -> Option<FrameTex<'tc>> {
         let upload = |bytes: &[u8], (w, h): (u32, u32), mode: BlendMode| -> Option<Texture<'tc>> {
             let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok()?;
             t.update(None, bytes, (w * 4) as usize).ok()?;
@@ -1052,10 +1175,29 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             Some(t)
         };
         Some(FrameTex {
-            src: FRect::new(0.0, 0.0, w as f32, h as f32),
-            color: if any_color { Some(upload(&rgba, (w, h), BlendMode::Blend)?) } else { None },
-            shadow: if any_shadow { Some(upload(&shadow, shadow_size, BlendMode::Mod)?) } else { None },
+            src: FRect::new(0.0, 0.0, prep.w as f32, prep.h as f32),
+            color: match prep.color {
+                Some(rgba) => Some(upload(&rgba, (prep.w, prep.h), BlendMode::Blend)?),
+                None => None,
+            },
+            shadow: match prep.shadow {
+                Some((size, sh)) => Some(upload(&sh, size, BlendMode::Mod)?),
+                None => None,
+            },
         })
+    }
+
+    fn upload_frame<const SCALE: i32>(
+        &self, key: FrameKey, masks: &[usize], frame: (u32, u32, Vec<u16>),
+    ) -> Option<FrameTex<'tc>> {
+        let mask_refs: Vec<&DecodedMask> = if key.masked.is_some() {
+            masks.iter().filter_map(|&i| self.masks.get(i)?.as_ref()).collect()
+        } else {
+            Vec::new()
+        };
+        let calm = self.remade.as_ref().and_then(|r| r.calm_water(key.frame));
+        let prep = prepare_frame_pixels::<SCALE>(self.prep_env(), key, &mask_refs, calm, frame)?;
+        self.upload_prepared(prep)
     }
 
     /// Take the art of what lies among the characters from `DEFAULT.RES`: the splashes, whose blit `0x623f10` uses a
@@ -1123,11 +1265,16 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         tick: u64,
         opts: DrawOptions,
         (vw, vh): (u32, u32),
+        tiles_uploaded: bool,
         sc: &mut Scratch,
         after: &mut After<T>,
     ) -> Result<()> {
         let visible = |r: &FRect| r.x < vw as f32 && r.y < vh as f32 && r.x + r.w > 0.0 && r.y + r.h > 0.0;
+        let (mx, my) = (vw as f32 * 0.5, vh as f32 * 0.5);
+        let near_view = |r: &FRect| r.x < vw as f32 + mx && r.y < vh as f32 + my && r.x + r.w > -mx && r.y + r.h > -my;
+        self.ensure_frame_prep();
         let tints = occlusion::tint_for_mode(self.mode).is_some();
+        let remade_on = self.remade.is_some();
         // Open patches whose end frame Game.exe paints into the backdrop (`FUN_0054fc40(1)`, e.g.
         // a lowered drawbridge) are drawn first, under every sorted sprite.
         sc.baked.clear();
@@ -1157,12 +1304,26 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
         }
         sc.rest.clear();
+        sc.near.clear();
         for i in 0..self.info.len().min(scene.sprites.len()) {
             if sc.baked.contains(&i) {
                 continue;
             }
-            if let Some(item) = visible_sprite(i) {
-                sc.rest.push((i, item));
+            let s = &scene.sprites[i];
+            if s.hidden && !hosts.contains(&i) && (s.kind != SpriteKind::Actor || highlights.outline(scene, i, tick).is_none()) || scene.scenery_off(i) {
+                continue;
+            }
+            let Some(p) = scene.sprite_placement_at(i, tick) else { continue };
+            let Some(info) = bank.frame(p.bank_frame) else { continue };
+            let (fw, fh) = (i32::from(info.width), i32::from(info.height));
+            let dst = cam.rect(p.x as f32, p.y as f32, fw as f32, fh as f32);
+            if visible(&dst) {
+                sc.rest.push((i, (i, p, fw, fh, dst)));
+            } else if !s.hidden && near_view(&dst) {
+                let st = self.info[i].style;
+                if st == Style::Character || (remade_on && remade::moving::has(p.bank_frame)) {
+                    sc.near.push((i, p));
+                }
             }
         }
         crate::draw_order::sort(scene, &self.places, tick, &mut sc.rest);
@@ -1228,9 +1389,11 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let motion = motion::Motion::sample(s, self.bank, tick, self.scenery_fraction, dst);
             sc.masks.clear();
             let mut tinted = false;
+            let walk = character.then(|| s.walk_state(tick)).flatten();
+            let group = walk.map_or(s.group, |w| w.group);
             if character {
                 // Walkers: current feet; others: their placed position.
-                let feet = s.walk_state(tick).map_or(s.pos, |w| w.pos);
+                let feet = walk.map_or(s.pos, |w| w.pos);
                 let feet = (feet.0 as f32, feet.1 as f32);
                 if let Some(at) = scene.airborne(idx, tick).filter(|_| self.occlusion) {
                     occlusion::masks_hiding_airborne(&scene.level, &scene.ai.prisms, (p.x, p.y, fw, fh), at, &mut sc.masks);
@@ -1244,10 +1407,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let outline_color = self.color_palette.outline_rgb565(si.outline);
             // Where a pack lacks part of a movement, all of it stays the original: nobody changes his looks halfway.
             let original_group = character
-                && self.hd_characters.as_ref().is_some_and(|cache| {
-                    let group = s.walk_state(tick).map_or(s.group, |w| w.group);
-                    !cache.complete_group(&s.object().groups[group])
-                });
+                && self.hd_characters.as_ref().is_some_and(|cache| !cache.complete_group(&s.object().groups[group]));
             let key = FrameKey {
                 original_group,
                 frame: p.bank_frame,
@@ -1261,7 +1421,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             };
             // Of characters, only a hero under a leaf pile has a new picture: a pile like the one he lies in, which is
             // never cut off by what stands before it either.
-            let tex = if (!character || sc.masks.is_empty() || remade::is_pile(p.bank_frame)) && self.draw_remade(canvas, &p, cam, tick, motion::Way::of(s, tick, self.scenery_fraction))? {
+            let drew_remade = (!character || sc.masks.is_empty() || remade::is_pile(p.bank_frame))
+                && self.draw_remade(canvas, &p, cam, tick, motion::Way::of(s, tick, self.scenery_fraction))?;
+            let tex = if drew_remade {
                 None
             } else if self.prepare_hd_character(key, &sc.masks, cam.zoom) {
                 Some(&self.hd_characters.as_ref().unwrap().frames[&key].0)
@@ -1287,6 +1449,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 let Some(t) = t else { continue };
                 motion.copy(canvas, t, opacity)?;
                 profile::copies(1);
+            }
+            if !drew_remade && (character || self.is_mended(key)) {
+                self.prefetch_movement(s, group, p.bank_frame, key, cam.zoom);
             }
             if let Some(fade) = fade {
                 let key = FrameKey { frame: fade.next, ..key };
@@ -1329,6 +1494,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         while let Some((_, at, mark)) = marks.pop() {
             self.draw_mark(canvas, cam, at, mark)?;
         }
+        if !sc.near.is_empty() && !tiles_uploaded && self.draws.is_multiple_of(2) {
+            self.prefetch_near(scene, &sc.near, tick, transparent_shadows, cam.zoom);
+        }
         if !sc.veiled.is_empty() {
             self.draw_occluded_outlines(canvas, cam, &sc.veiled, &sc.scenery)?;
             // The outlines must not hide what is to be shot at.
@@ -1355,21 +1523,23 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     }
 
     /// Make the textures of the tiles in view, and on idle frames pre-upload one off-screen tile.
-    fn prepare_tiles(&mut self, img: &Image565, cam: &Camera, view: (u32, u32), visible: impl Fn(&FRect) -> bool) -> Result<()> {
+    /// Returns `true` if any tile texture was uploaded on this frame.
+    fn prepare_tiles(&mut self, img: &Image565, cam: &Camera, view: (u32, u32), visible: impl Fn(&FRect) -> bool) -> Result<bool> {
         let seen = |r: &FRect| visible(&cam.rect(r.x, r.y, r.w, r.h));
         if let Some(mut tiles) = self.remade.as_mut().and_then(|r| r.tiles.take()) {
             let res = tiles.prepare(self, cam, view, seen);
             self.remade.as_mut().expect("just seen").tiles = Some(tiles);
-            res?;
-            return Ok(());
+            return res;
         }
         let mut more = true;
+        let mut uploaded = false;
         for tile in self.tiles.iter_mut().filter(|t| t.tex.is_none()) {
             if seen(&tile.world) || std::mem::take(&mut more) {
                 tile.tex = Some(backdrop_texture(self.creator, img, tile.world, self.filter)?);
+                uploaded = true;
             }
         }
-        Ok(())
+        Ok(uploaded)
     }
 
     /// [`Self::draw`], with `after` called right after each character is drawn, for the marks over his head.
@@ -1382,6 +1552,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         opts: DrawOptions,
         after: &mut After<T>,
     ) -> Result<()> {
+        let frame_start = std::time::Instant::now();
         let (vw, vh) = canvas.output_size()?;
         let visible = |r: &FRect| r.x < vw as f32 && r.y < vh as f32 && r.x + r.w > 0.0 && r.y + r.h > 0.0;
         canvas.set_draw_color(Color::RGB(0, 0, 0));
@@ -1400,7 +1571,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
             hd.poll(self.creator, self.filter, 2, false);
         }
-        self.prepare_tiles(&scene.backdrop, cam, (vw, vh), visible)?;
+        let tiles_uploaded = self.prepare_tiles(&scene.backdrop, cam, (vw, vh), visible)?;
         if !hd_on && let Some(tiles) = self.remade.as_ref().and_then(|r| r.tiles.as_ref()) {
             for (i, &r) in tiles.world(cam.zoom).iter().enumerate() {
                 let p0 = cam.to_screen(r.x, r.y);
@@ -1436,8 +1607,11 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             canvas.set_clip_rect(map);
         }
         self.draw_swaying_ground(canvas, scene, cam, tick)?;
-        let r = self.draw_on_map(canvas, scene, cam, tick, opts, (vw, vh), after);
+        let r = self.draw_on_map(canvas, scene, cam, tick, opts, (vw, vh), tiles_uploaded, after);
         canvas.set_clip_rect(clip);
+        if r.is_ok() {
+            self.preupload_ready(frame_start, tiles_uploaded);
+        }
         r
     }
 
@@ -1450,6 +1624,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         tick: u64,
         opts: DrawOptions,
         (vw, vh): (u32, u32),
+        tiles_uploaded: bool,
         after: &mut After<T>,
     ) -> Result<()> {
         self.draws += 1;
@@ -1461,7 +1636,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
         }
         let mut sc = std::mem::take(&mut self.scratch);
-        let r = self.draw_sprites(canvas, scene, cam, tick, opts, (vw, vh), &mut sc, after);
+        let r = self.draw_sprites(canvas, scene, cam, tick, opts, (vw, vh), tiles_uploaded, &mut sc, after);
         sc.veiled.clear();
         self.scratch = sc;
         r?;
@@ -2450,6 +2625,68 @@ mod tests {
                     assert_eq!(rgba[o + 3], 0, "transparent alpha must remain 0");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn bleed_transparent_rgb_matches_reference() {
+        fn bleed_ref(rgba: &mut [u8], w: u32, h: u32) {
+            let (wu, hu) = (w as usize, h as usize);
+            let px = rgba.as_chunks_mut::<4>().0;
+            let src = px.to_vec();
+            let (wi, hi) = (w as i32, h as i32);
+            const CARDINAL: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+            const DIAGONAL: [(i32, i32); 4] = [(-1, -1), (1, -1), (-1, 1), (1, 1)];
+            for y in 0..hu {
+                for x in 0..wu {
+                    let idx = y * wu + x;
+                    if src[idx][3] != 0 {
+                        continue;
+                    }
+                    let mut sum = [0u32; 3];
+                    let mut count = 0u32;
+                    for &(dx, dy) in &CARDINAL {
+                        let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                        if nx >= 0 && nx < wi && ny >= 0 && ny < hi {
+                            let p = src[ny as usize * wu + nx as usize];
+                            if p[3] != 0 {
+                                (0..3).for_each(|c| sum[c] += u32::from(p[c]));
+                                count += 1;
+                            }
+                        }
+                    }
+                    if count == 0 {
+                        for &(dx, dy) in &DIAGONAL {
+                            let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                            if nx >= 0 && nx < wi && ny >= 0 && ny < hi {
+                                let p = src[ny as usize * wu + nx as usize];
+                                if p[3] != 0 {
+                                    (0..3).for_each(|c| sum[c] += u32::from(p[c]));
+                                    count += 1;
+                                }
+                            }
+                        }
+                    }
+                    if count > 0 {
+                        (0..3).for_each(|c| px[idx][c] = (sum[c] / count) as u8);
+                    }
+                }
+            }
+        }
+        for (w, h) in [(1, 1), (2, 2), (3, 3), (17, 13)] {
+            let mut a = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    if (x * 7 + y * 13) % 5 == 0 {
+                        let o = ((y * w + x) * 4) as usize;
+                        a[o..o + 4].copy_from_slice(&[((x * 37) % 256) as u8, ((y * 53) % 256) as u8, 120, 255]);
+                    }
+                }
+            }
+            let mut b = a.clone();
+            bleed_transparent_rgb(&mut a, w, h);
+            bleed_ref(&mut b, w, h);
+            assert_eq!(a, b, "{w}x{h}");
         }
     }
 

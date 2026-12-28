@@ -3,8 +3,10 @@
 //! A fixed index allows sparse, overlapping selections and constant-time lookups.
 
 use crate::formats::bank::SpriteBank;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -12,6 +14,8 @@ pub const GROUP: u32 = 128;
 const MAGIC: &[u8; 8] = b"RHCHAR01";
 const ENTRY: usize = 16;
 const HEADER: usize = MAGIC.len() + GROUP as usize * ENTRY;
+/// Open `.rhc` files kept per reader (32 KiB of cached index headers).
+const READER_CACHE_FILES: usize = 16;
 
 pub fn path(root: &Path, id: u32) -> PathBuf {
     root.join("Characters").join(format!("{:05}.rhc", id / GROUP))
@@ -27,24 +31,102 @@ pub fn source_crc(w: u32, h: u32, px: &[u16]) -> u32 {
     crc.finalize()
 }
 
-/// The frames held by all the files under `root`.
-pub fn list(root: &Path) -> std::collections::HashSet<u32> {
+/// Compact bitset of frame IDs present in a character pack (~50 KiB for the full bank).
+#[derive(Default, Clone)]
+pub struct FrameSet {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl FrameSet {
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    pub fn contains(&self, id: u32) -> bool {
+        let idx = id as usize;
+        self.words.get(idx >> 6).is_some_and(|&w| (w >> (idx & 63)) & 1 != 0)
+    }
+
+    pub fn insert(&mut self, id: u32) -> bool {
+        let idx = id as usize;
+        let word = idx >> 6;
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+        let bit = 1u64 << (idx & 63);
+        let was = self.words[word] & bit != 0;
+        if !was {
+            self.words[word] |= bit;
+            self.len += 1;
+        }
+        !was
+    }
+
+    pub fn remove(&mut self, id: u32) -> bool {
+        let idx = id as usize;
+        let Some(w) = self.words.get_mut(idx >> 6) else { return false };
+        let bit = 1u64 << (idx & 63);
+        let was = *w & bit != 0;
+        if was {
+            *w &= !bit;
+            self.len -= 1;
+        }
+        was
+    }
+
+    pub fn from_dir(root: &Path) -> Self {
+        let mut out = Self::default();
+        scan_present(root, |id| {
+            out.insert(id);
+        });
+        out
+    }
+}
+
+fn scan_present(root: &Path, mut visit: impl FnMut(u32)) {
     let files = std::fs::read_dir(root.join("Characters")).into_iter().flatten().flatten().map(|f| f.path());
-    let mut out = std::collections::HashSet::new();
+    let mut head = [0u8; HEADER];
     for file in files.filter(|f| f.extension().is_some_and(|e| e == "rhc")) {
         let Some(group) = file.file_stem().and_then(|s| s.to_str()?.parse::<u32>().ok()) else { continue };
-        let mut head = [0; HEADER];
-        if std::fs::File::open(&file).and_then(|mut f| f.read_exact(&mut head)).is_err() {
+        if File::open(&file).and_then(|mut f| f.read_exact(&mut head)).is_err() || &head[..MAGIC.len()] != MAGIC {
             continue;
         }
         let Some(first) = group.checked_mul(GROUP) else { continue };
-        out.extend((first..=first.saturating_add(GROUP - 1)).filter(|&id| read_entry(Cursor::new(&head), id).is_ok_and(|e| e[3] > 0)));
+        for slot in 0..GROUP {
+            let off = MAGIC.len() + slot as usize * ENTRY + 12;
+            let len = u32::from_le_bytes(head[off..off + 4].try_into().unwrap());
+            if len > 0 {
+                if let Some(id) = first.checked_add(slot) {
+                    visit(id);
+                }
+            }
+        }
     }
+}
+
+/// The frames held by all the files under `root`.
+pub fn list(root: &Path) -> std::collections::HashSet<u32> {
+    let mut out = std::collections::HashSet::new();
+    scan_present(root, |id| {
+        out.insert(id);
+    });
     out
 }
 
 fn entry(id: u32) -> usize {
     MAGIC.len() + (id % GROUP) as usize * ENTRY
+}
+
+fn entry_from_header(head: &[u8; HEADER], id: u32) -> [u32; 4] {
+    let slice = &head[entry(id)..][..ENTRY];
+    [
+        u32::from_le_bytes(slice[0..4].try_into().unwrap()),
+        u32::from_le_bytes(slice[4..8].try_into().unwrap()),
+        u32::from_le_bytes(slice[8..12].try_into().unwrap()),
+        u32::from_le_bytes(slice[12..16].try_into().unwrap()),
+    ]
 }
 
 fn read_entry(mut file: impl Read + Seek, id: u32) -> Result<[u32; 4]> {
@@ -57,22 +139,98 @@ fn read_entry(mut file: impl Read + Seek, id: u32) -> Result<[u32; 4]> {
     Ok(fields.map(u32::from_le))
 }
 
+fn inflate_frame(compressed: &[u8], expected_u16s: usize) -> Result<Vec<u16>> {
+    let mut dec = ZlibDecoder::new(compressed);
+    let mut pixels = vec![0u16; expected_u16s];
+    dec.read_exact(bytemuck::cast_slice_mut(&mut pixels))?;
+    ensure!(
+        dec.read(&mut [0])? == 0 && dec.total_in() == compressed.len() as u64,
+        "bad frame length"
+    );
+    Ok(pixels)
+}
+
 /// Read exactly one frame. Never trust sizes in a player-supplied pack.
 pub fn load(root: &Path, bank: &SpriteBank, id: u32) -> Result<(u32, u32, Vec<u16>)> {
-    let mut f = std::fs::File::open(path(root, id))?;
+    let mut f = File::open(path(root, id))?;
+    let file_len = f.metadata()?.len();
     let [crc, _, offset, len] = read_entry(&mut f, id)?;
-    ensure!(offset as usize >= HEADER && len > 0, "missing frame");
+    ensure!(
+        offset as usize >= HEADER
+            && len > 0
+            && u64::from(offset).checked_add(u64::from(len)).is_some_and(|end| end <= file_len),
+        "missing frame"
+    );
     let (w, h, src) = bank.decode_565(id)?;
     ensure!(source_crc(w, h, &src) == crc, "stale frame");
     f.seek(SeekFrom::Start(offset.into()))?;
-    let mut dec = ZlibDecoder::new(f.take(len.into()));
-    let mut pixels = vec![0u16; src.len() * 4];
-    dec.read_exact(bytemuck::cast_slice_mut(&mut pixels))?;
-    ensure!(
-        dec.read(&mut [0])? == 0 && dec.total_in() == u64::from(len),
-        "bad frame length"
-    );
+    let mut compressed = vec![0u8; len as usize];
+    f.read_exact(&mut compressed)?;
+    let pixels = inflate_frame(&compressed, src.len() * 4)?;
     Ok((2 * w, 2 * h, pixels))
+}
+
+struct OpenGroup {
+    path: PathBuf,
+    file: Option<(File, u64, Box<[u8; HEADER]>)>,
+}
+
+/// Reusable reader that keeps a small LRU of open `.rhc` files and their 2 KiB headers so
+/// consecutive frames of an animation do not reopen files or re-read headers.
+#[derive(Default)]
+pub struct PackReader {
+    open: VecDeque<OpenGroup>,
+    buf: Vec<u8>,
+}
+
+impl PackReader {
+    pub fn clear(&mut self) {
+        self.open.clear();
+        self.buf.clear();
+    }
+
+    pub fn load(&mut self, root: &Path, bank: &SpriteBank, id: u32) -> Result<(u32, u32, Vec<u16>)> {
+        let p = path(root, id);
+        let pos = if let Some(i) = self.open.iter().position(|e| e.path == p) {
+            if i != 0 {
+                let entry = self.open.remove(i).unwrap();
+                self.open.push_front(entry);
+            }
+            0
+        } else {
+            let file = File::open(&p).ok().and_then(|mut f| {
+                let file_len = f.metadata().ok()?.len();
+                let mut head = Box::new([0u8; HEADER]);
+                f.read_exact(&mut *head).ok()?;
+                (&head[..MAGIC.len()] == MAGIC).then_some((f, file_len, head))
+            });
+            if self.open.len() >= READER_CACHE_FILES {
+                self.open.pop_back();
+            }
+            self.open.push_front(OpenGroup { path: p, file });
+            0
+        };
+        let Some((f, file_len, head)) = self.open[pos].file.as_mut() else {
+            bail!("missing or invalid character pack");
+        };
+        let [crc, _, offset, len] = entry_from_header(head, id);
+        ensure!(
+            offset as usize >= HEADER
+                && len > 0
+                && u64::from(offset).checked_add(u64::from(len)).is_some_and(|end| end <= *file_len),
+            "missing frame"
+        );
+        let (w, h, src) = bank.decode_565(id)?;
+        ensure!(source_crc(w, h, &src) == crc, "stale frame");
+        let len_usize = len as usize;
+        if self.buf.len() < len_usize {
+            self.buf.resize(len_usize, 0);
+        }
+        f.seek(SeekFrom::Start(offset.into()))?;
+        f.read_exact(&mut self.buf[..len_usize])?;
+        let pixels = inflate_frame(&self.buf[..len_usize], src.len() * 4)?;
+        Ok((2 * w, 2 * h, pixels))
+    }
 }
 
 /// A builder rewrites one group atomically, copying untouched entries verbatim.

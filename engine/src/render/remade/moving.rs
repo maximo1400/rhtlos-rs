@@ -53,6 +53,16 @@ pub(in crate::render) fn doubled(bank: &SpriteBank, frame: u32) -> Option<(u32, 
     hdpack::default_root().and_then(|root| hdcharacters::load(&root, bank, frame).ok())
 }
 
+/// The frame at twice its size using a reusable pack reader.
+pub(in crate::render) fn doubled_with(
+    reader: &mut hdcharacters::PackReader,
+    root: &std::path::Path,
+    bank: &SpriteBank,
+    frame: u32,
+) -> Option<(u32, u32, Vec<u16>)> {
+    reader.load(root, bank, frame).ok()
+}
+
 /// The long banner of Nottingham's castle, by day, in fog and at night, and the three over the gate at the contest: left
 /// of the cloth they bring the wall it darkens, cut from the original's own picture of the town [data].
 const CASTLE_BANNER: [RangeInclusive<u32>; 3] = [4870..=4889, 13497..=13516, 16779..=16798];
@@ -86,13 +96,43 @@ pub(in crate::render) fn free_shadow(frame: u32, w: usize, px: &mut [u16]) {
         !clear(c) && r + 4 >= g && g > b && (r - g) * 5 <= (g - b) * 8 + 40 && r.max(g) < 165
     };
     let reach = (w / 60).max(1);
-    let wall: Vec<bool> = (0..px.len()).map(|i| {
-        let (x, y) = (i % w, i / w);
-        let near = (y.saturating_sub(reach)..(y + reach + 1).min(h)).flat_map(|v| &px[v * w..][x.saturating_sub(reach)..(x + reach + 1).min(w)]);
-        let (all, stones) = near.filter(|c| !clear(**c)).fold((0, 0), |(a, s), &c| (a + 1, s + usize::from(stone(c))));
-        !clear(px[i]) && !lions(x, y) && stones * 2 > all
-    }).collect();
-    px.iter_mut().zip(wall).filter(|(_, wall)| *wall).for_each(|(c, _)| *c = KEY_SHADOW);
+    let stride = w + 1;
+    let mut all_sat = vec![0u32; (h + 1) * stride];
+    let mut stone_sat = vec![0u32; (h + 1) * stride];
+    for y in 0..h {
+        let (mut row_all, mut row_stone) = (0u32, 0u32);
+        let src = &px[y * w..(y + 1) * w];
+        let prev = y * stride;
+        let cur = (y + 1) * stride;
+        for x in 0..w {
+            let c = src[x];
+            if !clear(c) {
+                row_all += 1;
+                if stone(c) {
+                    row_stone += 1;
+                }
+            }
+            all_sat[cur + x + 1] = all_sat[prev + x + 1] + row_all;
+            stone_sat[cur + x + 1] = stone_sat[prev + x + 1] + row_stone;
+        }
+    }
+    for y in 0..h {
+        let r0 = y.saturating_sub(reach) * stride;
+        let r1 = (y + reach + 1).min(h) * stride;
+        let row = &mut px[y * w..(y + 1) * w];
+        for (x, c) in row.iter_mut().enumerate() {
+            if clear(*c) || lions(x, y) {
+                continue;
+            }
+            let x0 = x.saturating_sub(reach);
+            let x1 = (x + reach + 1).min(w);
+            let all = all_sat[r1 + x1] + all_sat[r0 + x0] - all_sat[r1 + x0] - all_sat[r0 + x1];
+            let stones = stone_sat[r1 + x1] + stone_sat[r0 + x0] - stone_sat[r1 + x0] - stone_sat[r0 + x1];
+            if stones * 2 > all {
+                *c = KEY_SHADOW;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -158,5 +198,35 @@ mod tests {
             assert_eq!(dimmed(KEY_TRANSPARENT, mode), KEY_TRANSPARENT);
         }
         assert_eq!(dimmed(0x1234, 0), 0x1234);
+    }
+
+    #[test]
+    fn free_shadow_gate_banner_matches_naive_box_scan() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
+        let frame = *GATE_BANNERS.start();
+        let (w, h, old) = bank.decode_565(frame).unwrap();
+        let (w, h) = (w as usize, h as usize);
+        let mut fast = old.clone();
+        free_shadow(frame, w, &mut fast);
+        let clear = |c: u16| matches!(c, KEY_TRANSPARENT | KEY_TRANSPARENT_ALT | KEY_SHADOW);
+        let lions = |x: usize, y: usize| (48..62).contains(&(x * 100 / w)) && y * 100 < h * 53;
+        let stone = |c: u16| {
+            let [r, g, b] = rgb565_to_rgb888(c).map(i32::from);
+            !clear(c) && r + 4 >= g && g > b && (r - g) * 5 <= (g - b) * 8 + 40 && r.max(g) < 165
+        };
+        let reach = (w / 60).max(1);
+        let mut naive = old;
+        let wall: Vec<bool> = (0..naive.len())
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let near = (y.saturating_sub(reach)..(y + reach + 1).min(h))
+                    .flat_map(|v| &naive[v * w..][x.saturating_sub(reach)..(x + reach + 1).min(w)]);
+                let (all, stones) = near.filter(|c| !clear(**c)).fold((0, 0), |(a, s), &c| (a + 1, s + usize::from(stone(c))));
+                !clear(naive[i]) && !lions(x, y) && stones * 2 > all
+            })
+            .collect();
+        naive.iter_mut().zip(wall).filter(|(_, w)| *w).for_each(|(c, _)| *c = KEY_SHADOW);
+        assert_eq!(fast, naive);
     }
 }
