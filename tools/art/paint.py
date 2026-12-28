@@ -22,10 +22,12 @@ def noise(p):
         b=[(c>>k)&1 for k in range(3)];w=np.prod([f[:,k] if b[k] else 1-f[:,k] for k in range(3)],0);o=o+w*LAT[tuple(((i[:,k]+b[k])%32) for k in range(3))]
     return o*2-1
 def u(v):return v/np.maximum(np.linalg.norm(v,axis=-1,keepdims=True),1e-9)
+# height correction, 'SCALE DROP': the figure is that much taller and stands DROP lower; measure with extent.py
+TALL=tuple(map(float,(D/'stretch.txt').read_text().split())) if (D/'stretch.txt').exists() else (1,0)
 RIM=float(os.getenv('RIM') or ((D/'rim.txt').read_text() if (D/'rim.txt').exists() else '.3'))   # darkness of the outline; measure with rims.py
 def tones(key,pad=0,dirs=range(16)):
     """per direction: tone 0..1 and material number (-1 outside)"""
-    m=build(joints(z,key));V=np.array(m.v,float);names=sorted(set(m.m));F=[];T=[]
+    m=build(joints(z,key));V=np.array(m.v,float);V[:,2]=V[:,2]*TALL[0]-TALL[1];names=sorted(set(m.m));F=[];T=[]
     for f,t in zip(m.f,m.m):
         for i in range(1,len(f)-1):F.append((f[0],f[i],f[i+1]));T.append(names.index(t))
     F=np.array(F,'i');T=np.array(T);N=np.cross(V[F[:,1]]-V[F[:,0]],V[F[:,2]]-V[F[:,0]]);S=np.zeros_like(V)
