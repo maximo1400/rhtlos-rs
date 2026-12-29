@@ -313,6 +313,14 @@ pub struct EngineHost {
 }
 
 impl EngineHost {
+    /// Unknown ids are ignored (0x5a2df0). H02 and Str01 repeat completion every second.
+    pub(super) fn complete_objective(&mut self, text: i32) {
+        let known = self.objectives.iter_mut().find(|o| o.text == text);
+        if known.is_some_and(|o| !std::mem::replace(&mut o.done, true)) {
+            self.ui_events.push(UiEvent::ObjectiveDone { text });
+        }
+    }
+
     pub fn new(world: World) -> EngineHost {
         EngineHost { world, rng: 0x1234_5678, selected_mask: 31, ..Default::default() }
     }
@@ -485,15 +493,7 @@ impl EngineHost {
                     self.ui_events.push(UiEvent::ObjectiveAdded { text, primary });
                 }
             }
-            27 => {
-                // Reported once: H02 and Str01 complete the same objective every second **[eng]**.
-                let text = i[0];
-                // An unknown id is ignored (`0x5a2df0`) [bin].
-                let known = self.objectives.iter_mut().find(|o| o.text == text);
-                if known.is_some_and(|o| !std::mem::replace(&mut o.done, true)) {
-                    self.ui_events.push(UiEvent::ObjectiveDone { text });
-                }
-            }
+            27 => self.complete_objective(i[0]),
             28 => self.mission_end_state = i[0],
             29 => self.end_check_requested = true,
             92 => {

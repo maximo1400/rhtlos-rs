@@ -525,6 +525,33 @@ impl ScriptRuntime {
         }
     }
 
+    /// H04 adds the vestry clue but never closes it. Credit a hero emerging
+    /// from the other end of the passage, in either direction [eng].
+    fn check_secret_passage(&mut self, scene: &Scene) {
+        if !scene.mission_name.eq_ignore_ascii_case("H04_Lei_VL")
+            || !self.host.objectives.iter().any(|o| o.text == 7 && !o.done)
+        {
+            return;
+        }
+        let Some(nav) = &scene.nav else { return };
+        let (Some(&Some(house)), Some(&Some(vestry))) = (nav.door_links.get(25), nav.door_links.get(26)) else {
+            return;
+        };
+        for sp in &scene.sprites {
+            if sp.kind != crate::scene::SpriteKind::Hero { continue }
+            let Some(m) = sp.motion.as_deref() else { continue };
+            if m.climb.vis_change != Some(true) { continue }
+            let Some(t) = &m.climb.transit else { continue };
+            // Link ids are on the departing path points. Ignore the current exit.
+            let Some(before) = m.path.get(..t.end_idx().saturating_sub(1)) else { continue };
+            let entry = before.iter().rev().find_map(|p| p.link);
+            if (entry, t.link) == (Some(house), vestry) || (entry, t.link) == (Some(vestry), house) {
+                self.host.complete_objective(7);
+                break;
+            }
+        }
+    }
+
     /// One game tick (40 ms), with the scene clock equal to [`Self::tick`] (both start at 0).
     pub fn tick(&mut self, scene: &mut Scene) {
         self.start(scene);
@@ -539,6 +566,7 @@ impl ScriptRuntime {
         self.scrolls_taken(scene);
         self.bonuses_taken(scene);
         self.targets_activated(scene);
+        self.check_secret_passage(scene);
         // Before the sequences step (`0x4c71af`, `0x4c7619`), so a timer it records starts now [bin].
         if self.tick.is_multiple_of(anim::TICKS_PER_SECOND) {
             let sec = (self.tick / anim::TICKS_PER_SECOND) as i32;

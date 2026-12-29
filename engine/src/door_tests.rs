@@ -1094,3 +1094,48 @@ fn a_rock_over_a_passage_is_no_door() {
         assert!(matches!(movement_pick(&s, &[h], p), MovePick::Landing(_)), "{p:?}: {:?}", movement_pick(&s, &[h], p));
     }
 }
+
+#[test]
+fn h04_secret_door_completes_clue_only_on_emergence() {
+    use crate::script::{ScriptRuntime, UiEvent};
+
+    let Some(gd) = test_game_data() else { return };
+    let mut s = scene("H04_Lei_VL", &["RobinHood"]).unwrap();
+    let mut rt = ScriptRuntime::load(&gd, &s).unwrap().unwrap();
+    rt.popup_auto_close = Some(1);
+    rt.start(&s);
+    rt.apply(&mut s);
+    for t in 1..=10 {
+        s.step(t);
+        rt.tick(&mut s);
+        rt.apply(&mut s);
+    }
+    let clue = |rt: &ScriptRuntime| rt.host.objectives.iter().find(|o| o.text == 7).unwrap().done;
+    assert!(!clue(&rt));
+    let robin = s.heroes()[0];
+    let nav = s.nav.as_ref().unwrap();
+    let house = nav.door_links[25].unwrap();
+    let vestry = nav.door_links[26].unwrap();
+    let start = nav.links[house].a;
+    let end = nav.links[vestry].a;
+    let layer = nav.areas[start.area].layer;
+    place_at(&mut s, robin, start.pos, start.area, layer);
+    assert_eq!(s.order_through_door(&[robin], house, true), 1);
+    let mut inside = false;
+    for t in 11..=400 {
+        s.step(t);
+        rt.tick(&mut s);
+        rt.apply(&mut s);
+        let m = s.sprites[robin].motion.as_deref().unwrap();
+        inside |= m.climb.inside;
+        if !inside || m.climb.inside {
+            assert!(!clue(&rt));
+        } else {
+            assert_eq!(m.area, Some(end.area));
+            assert!(clue(&rt));
+            break;
+        }
+    }
+    assert!(clue(&rt));
+    assert_eq!(rt.take_ui_events().iter().filter(|e| matches!(e, UiEvent::ObjectiveDone { text: 7 })).count(), 1);
+}
