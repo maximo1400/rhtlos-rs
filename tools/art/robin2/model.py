@@ -8,10 +8,12 @@ def lerp(a,b,t): return a+(b-a)*t
 FACES={'hose':6,'boot':6,'shaft':6,'quiver':6,'cuff':6,'skirt':8,'trim':8,'tunic':8,'mantle':6,'belt':8,'bracer':6,'strap':6,'leather':6,'hat':6,'band':6,'hand':4,'sole':4}
 def flat(n,a): return 1.03*(pi/n/sin(pi/n)*cos(pi/n))**.0*(1+.35/n)*cos(pi/n)**.6/cos((a+pi/n)%(tau/n)-pi/n)
 class Mesh:
+    density = 1
     def __init__(s): s.v=[];s.f=[];s.m=[];s.t=[];s.d=[];s.w=[];s.k=0;s.line=.45   # d: painted shade, 0..1; w: width of the dark outline; line: the width in use
     def loft(s,mat,rings,sides=20,closed=True,shape=None,dark=None,length=None):
         n0=len(s.v);s.k+=1;far=0;o=s.k*17.3;F=FACES.get(mat)
         if F: sides=2*F*max(1,round(sides/(2*F)))
+        sides *= s.density
         for i,(p,x,y) in enumerate(rings):
             rr=max(np.linalg.norm(x),np.linalg.norm(y));far+=np.linalg.norm(p-rings[i-1][0]) if i else 0
             for j in range(sides):
@@ -23,6 +25,7 @@ class Mesh:
                 c=len(s.v);s.v.append(np.mean(s.v[r0:r0+sides],0));s.t.append(tuple(np.mean(s.t[r0:r0+sides],0)));s.d.append(s.d[r0]);s.w.append(s.line)
                 for j in range(sides):
                     q=(r0+j,r0+(j+1)%sides,c);s.f.append(q[::-1] if rev else q);s.m.append(mat)
+        return sides
     def frame(s,z):
         """The side axis of a part along z: that of the body (ref: axis, side) turned the shortest way, so folds and texture never jump between frames."""
         a,v=s.ref;h=a+z;k=1+a.dot(z)
@@ -58,8 +61,8 @@ def smooth(a,b,x): x=min(max((x-a)/(b-a),0),1);return x*x*(3-2*x)
 def patch(t,a,n=0):
     "bright and dark patches on cloth, 0..1, hanging on the body"
     v=sin(3*a+1.3+n)*sin(2*a-5*t+.7*n)+.7*sin(5*a+4*t+2*n+.5)*sin(3.3*t*2+a+n);return min(max(.5+1.3*v,0),1)
-def body(J):
-    m=Mesh();up=A(0,0,1)
+def body(J, face=None, density=1):
+    m=Mesh();m.density=density;up=A(0,0,1)
     # Up is the world's while he is more or less upright (all the walking and standing), and the body's own when he lies, rolls or crouches low.
     hc=(J['hiL']+J['hiR'])/2;bz=unit((J['shL']+J['shR'])/2-hc);lie=0. if 'bowF' in J and 'hdf' not in J else 1-smooth(cos(radians(65)),cos(radians(28)),bz[2]);UP=up   # the crouches of poses_bow go by st, below
     thm=(unit(J['knL']-J['hiL'])+unit(J['knR']-J['hiR']))/2;curl=lie*(1-smooth(.1,.75,-thm.dot(bz)));down=unit(lerp(-up,unit(-bz+.55*(1-curl)*thm),lie));up=unit(lerp(up,bz,lie))   # down: the way the skirt falls
@@ -170,18 +173,21 @@ def body(J):
     m.hq=(c,f,hz);HS=1.12;at=lambda i,j,k:c+(hx*i+f*j+hz*k)*HS;ax=(hx,f,hz)
     m.line=.2
     m.tube('skin',[neck-sp*1.2,lerp(neck,c,.5)-f*.4,at(0,-.5,-2)],[2.3,1.95,2.],14)
-    m.loft('skin',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((1.35,-4.15,.75,.7),(1.05,-3.7,1.45,1.5),(.6,-2.6,2.1,2.35),(.3,-1.2,2.5,2.85),(.1,.3,2.68,3.05),(-.1,1.8,2.65,3.),(-.2,3.,2.1,2.4))],22,dark=lambda t,a:.14*smooth(.55,.75,t))
-    m.loft('skin',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((2.7,.7,.32,.4),(3.15,-.2,.42,.55),(3.25,-.85,.62,.6),(2.7,-1.25,.5,.4))],10)
-    for q in (-1,1):
-        m.oval('eye',at(q*1.05,2.85,.3),ax,(.5,.3,.3),8,4)
-        m.tube('hair',[at(q*.5,3.15,1.2),at(q*1.2,3.05,1.25),at(q*1.95,2.45,1.05)],[.2,.27,.14],8)
-        m.tube('hair',[at(q*.05,3.45,-1.65),at(q*.8,3.15,-1.8),at(q*1.45,2.7,-2.35)],[.24,.26,.1],8)
-        m.oval('skin',at(q*2.7,.1,-.2),ax,(.35,.6,.95),8,5)
-        # hair at the sides
-        m.tube('hair',[at(q*2.35,.2,1.7),at(q*2.7,-.5,.5),at(q*2.7,-1.1,-1.2),at(q*2.2,-1.8,-3.)],[1.,1.15,1.2,.8],12)
-    m.oval('lip',at(0,2.75,-2.25),ax,(.62,.35,.2),8,4)
-    m.loft('hair',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((2.1,-5.1,.3,.3),(2.2,-4.3,1.,.9),(2.45,-3.3,1.15,.85),(2.65,-2.8,.85,.55))],10)
-    m.loft('hair',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((-1.9,-3.6,1.6,1.1),(-1.5,-2.4,2.5,1.9),(-1.1,-.5,2.85,2.5),(-.7,1.4,2.9,2.9),(-.5,2.6,2.6,2.8))],18)
+    if face is not None:
+        face(m)
+    else:
+        m.loft('skin',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((1.35,-4.15,.75,.7),(1.05,-3.7,1.45,1.5),(.6,-2.6,2.1,2.35),(.3,-1.2,2.5,2.85),(.1,.3,2.68,3.05),(-.1,1.8,2.65,3.),(-.2,3.,2.1,2.4))],22,dark=lambda t,a:.14*smooth(.55,.75,t))
+        m.loft('skin',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((2.7,.7,.32,.4),(3.15,-.2,.42,.55),(3.25,-.85,.62,.6),(2.7,-1.25,.5,.4))],10)
+        for q in (-1,1):
+            m.oval('eye',at(q*1.05,2.85,.3),ax,(.5,.3,.3),8,4)
+            m.tube('hair',[at(q*.5,3.15,1.2),at(q*1.2,3.05,1.25),at(q*1.95,2.45,1.05)],[.2,.27,.14],8)
+            m.tube('hair',[at(q*.05,3.45,-1.65),at(q*.8,3.15,-1.8),at(q*1.45,2.7,-2.35)],[.24,.26,.1],8)
+            m.oval('skin',at(q*2.7,.1,-.2),ax,(.35,.6,.95),8,5)
+            # hair at the sides
+            m.tube('hair',[at(q*2.35,.2,1.7),at(q*2.7,-.5,.5),at(q*2.7,-1.1,-1.2),at(q*2.2,-1.8,-3.)],[1.,1.15,1.2,.8],12)
+        m.oval('lip',at(0,2.75,-2.25),ax,(.62,.35,.2),8,4)
+        m.loft('hair',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((2.1,-5.1,.3,.3),(2.2,-4.3,1.,.9),(2.45,-3.3,1.15,.85),(2.65,-2.8,.85,.55))],10)
+        m.loft('hair',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((-1.9,-3.6,1.6,1.1),(-1.5,-2.4,2.5,1.9),(-1.1,-.5,2.85,2.5),(-.7,1.4,2.9,2.9),(-.5,2.6,2.6,2.8))],18)
     m.line=.42
     # The bycocket: brim to a beak in front, turned up behind
     def brim(a,r,lift):

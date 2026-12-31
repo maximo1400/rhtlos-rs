@@ -206,6 +206,11 @@ struct PreparedFrame {
     shadow: Option<((u32, u32), Vec<u8>)>,
 }
 
+// Derive padding from the validated texture size, including on cache hits.
+fn character_margin(src: FRect, width: i32) -> i32 {
+    if src.w > 4. * width as f32 { crate::hdcharacters::MARGIN as i32 } else { 0 }
+}
+
 impl PreparedFrame {
     fn bytes(&self) -> usize {
         self.color.as_ref().map_or(0, Vec::len) + self.shadow.as_ref().map_or(0, |(_, v)| v.len())
@@ -278,6 +283,9 @@ fn prepare_frame_pixels<const SCALE: i32>(
     }
     let any_color = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
     if any_color && env.linear {
+        if SCALE == 4 && key.style == Style::Character {
+            characters::filter_four_x(&mut rgba, w as usize);
+        }
         bleed_transparent_rgb(&mut rgba, w, h);
         if SCALE == 2 && (matches!(key.style, Style::Character | Style::Target) || mended) {
             characters::soften_edges(&mut rgba, &mut shadow, w as usize);
@@ -285,7 +293,7 @@ fn prepare_frame_pixels<const SCALE: i32>(
     }
     let mut shadow_size = (w, h);
     if will_smooth_shadow {
-        let k = 2 / SCALE as usize;
+        let k = (2 / SCALE as usize).max(1);
         shadow = characters::smooth_shadow(&px, w as usize, k, shade);
         shadow_size = (w * k as u32, h * k as u32);
     }
@@ -948,6 +956,11 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         self.hd.as_ref().map(|h| h.stats())
     }
 
+    /// Number of HD cache entries and their colour and shadow texture payload in bytes.
+    pub fn hd_frame_usage(&self) -> (usize, usize) {
+        self.hd_characters.as_ref().map_or((0, 0), |c| (c.frames.len(), c.bytes))
+    }
+
     pub fn cached_frames(&self) -> usize {
         self.frames.len() + self.masked.len() + self.hd_characters.as_ref().map_or(0, |c| c.frames.len())
     }
@@ -1104,7 +1117,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 let tex = if hd { self.hd_characters.as_mut().and_then(|c| c.frames.get_mut(&key)).map(|f| &mut f.0) } else { self.frames.get_mut(&key) };
                 if let Some(FrameTex { src, color: Some(t), .. }) = tex {
                     t.set_alpha_mod(VEILED_HERO_ALPHA);
-                    let drawn = canvas.copy(t, Some(*src), cam.rect(p.x as f32, p.y as f32, body.w as f32, body.h as f32));
+                    let pad = character_margin(*src, body.w);
+                    let rect = cam.rect((p.x - pad) as f32, (p.y - pad) as f32, (body.w + pad * 2) as f32, (body.h + pad * 2) as f32);
+                    let drawn = canvas.copy(t, Some(*src), rect);
                     t.set_alpha_mod(255);
                     drawn.map_err(|e| anyhow!("{e}"))?;
                     profile::copies(1);
@@ -1386,7 +1401,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             // instead of `+0x154`): the outline colour `actor+0x94` stays, so soldiers keep a red outline and civilians a
             // blue one behind cover [bin].
             let character = si.style == Style::Character;
-            let motion = motion::Motion::sample(s, self.bank, tick, self.scenery_fraction, dst);
+            let mut motion = motion::Motion::sample(s, self.bank, tick, self.scenery_fraction, dst);
             sc.masks.clear();
             let mut tinted = false;
             let walk = character.then(|| s.walk_state(tick)).flatten();
@@ -1442,6 +1457,12 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 }
                 Some(&self.frames[&key])
             };
+            if character && let Some(tex) = tex {
+                let pad = character_margin(tex.src, fw);
+                if pad > 0 {
+                    motion.dst = cam.rect((p.x - pad) as f32, (p.y - pad) as f32, (fw + pad * 2) as f32, (fh + pad * 2) as f32);
+                }
+            }
             // Shadow and colour pixels are disjoint, so the two passes equal the original single blit.
             let fade = motion.fade.filter(|_| tex.is_some());
             let [colour, shadow] = fade.map_or([1.; 2], |f| f.now);

@@ -42,8 +42,8 @@ class Mesh:
         s.loft(mat,R,sides,shape=shape,**kw)
 
 def joints(z,key):return dict(zip(z['names'],z[key]))
-def figure(J):
- m=Mesh();m.at={};m.line=.36
+def body(J,mesh_type=Mesh):
+ m=mesh_type();m.at={};m.line=.36
  world=A(0,0,1)
  p=J['pelvis'];c=J['chest'];Z=unit(c-p);x=unit(J['shR']-J['shL']);y=unit(np.cross(Z,x));x=np.cross(y,Z)
  u=unit(J['hiR']-J['hiL']);v=unit(np.cross(Z,u));u=np.cross(v,Z)
@@ -112,6 +112,9 @@ def figure(J):
   axis=axis*.72
   m.tube('beltmetal',[o-axis*2.65,o-axis*.6,o+axis*1.6,o+axis*2.75],[.55,.69,.7,.82],4)
  else:m.tube('metal',[o-axis*2.65,o-axis*.6,o+axis*1.6,o+axis*2.75],[.74,.94,.98,1.16],4)
+ if hasattr(m,'costume'):
+  m.costume(J,x,y,Z,u,v)
+  return m
  m.line=.3
  loft('cape',c,(x,y,Z),[(-3.52,8.39,5.68,-.56),(-1.25,8.24,5.42,-.53),(2.28,4.55,4.39,-.72)],16,move=lambda i,a:Z*(-1.24*max(0,-sin(a))**4+.44*cos(5*a) if i==0 else 0))
  loft('hood',c,(x,y,Z),[(.65,3.79,3.42,-.18),(3.05,4.06,3.96,-.64)],12,move=lambda i,a:-Z*.77*max(0,sin(a)))
@@ -145,11 +148,10 @@ def figure(J):
  m.v[start:]=list(o+.9*(np.array(m.v[start:])-o)+np.outer((np.array(m.v[start:])-o)@Z,Z)*.12)
  return m
 
-body=figure
-def figure(J):
+def figure(J,mesh_type=Mesh):
  mode=int(J.get('gear',[0,0])[1])
- if not mode:return body(J)
- m=Mesh() if mode in (1,4) else body(J)
+ if not mode:return body(J,mesh_type)
+ m=Mesh() if mode in (1,4) else body(J,mesh_type)
  m.ref=(A(0,0,1),A(1,0,0));m.line=.18
  rng=np.random.default_rng(20)
  def leaf(p,w):
@@ -179,8 +181,8 @@ def figure(J):
    leaf(A(w*cos(a),-1+w*.78*sin(a),h),rng.uniform(.76,1.55))
  return m
 
-def build(J):
- m=figure(J)
+def build(J,mesh_type=Mesh):
+ m=figure(J,mesh_type)
  # Loose leaves use their local coordinates as texture coordinates.
  while len(m.t)<len(m.v):
   i=len(m.t);m.t.append(tuple(m.v[i]));m.d.append(0.);m.w.append(.15)

@@ -109,8 +109,8 @@ def skirt(J):
     def full(c,p):
         d=p-c;n=np.linalg.norm(d);u=d/max(n,1e-6);q=BC-c;b=q@u;D=b*b-(q*q).sum(1)+BR**2;e=np.where(D>0,b+np.sqrt(np.maximum(D,0)),0);return e.max(),n,u
     return ring,len(T),full
-def build(J):
-    J=dict(J);m=Mesh();held='ma0' in J and J['hung'][0]<.5 if 'hung' in J else False
+def _build(J,mesh_type,portrait):
+    J=dict(J);m=mesh_type();held='ma0' in J and J['hung'][0]<.5 if 'hung' in J else False
     if held: J['Rgrip']=J['ma1']-J['ma0']
     U=A(0,0,1);at,Rp,Rc=body(J);X,Y,Z=Rc.T;PX,PY,PZ=Rp.T
     m.ref=(-Z,X);O=A(0,0,0)
@@ -131,8 +131,10 @@ def build(J):
     for i in range(L_):
         g=smooth(1,5,i)*(1-.25*smooth(L_-4,L_-1,i));e=N_[i]+(np.maximum(M_[i],N_[i]*.8)-N_[i])*g;V[i]=CC[i]+DU[i]*e[:,None]
     V[-1]=V[-2]*.72+V[-2].mean(0)*.28+unit(V[-5].mean(0)-V[-2].mean(0))*1.2
+    if hasattr(m, "drape"):
+        m.drape(V, PZ)
     # The front of the cloth is stiff and carries the club: it never sinks behind it.
-    if J.get('hung',A(0,0,0))[0]>.5 and 'ma0' in J:
+    if not hasattr(m, 'weapon') and J.get('hung',A(0,0,0))[0]>.5 and 'ma0' in J:
         b,t=J['ma0'],J['ma1'];d=unit(b-t);out=unit(PY-d*d.dot(PY));sd=np.cross(out,d);l_=np.linalg.norm(b-t)
         for i,v in enumerate(V[:-1]):
             if i<3: continue
@@ -194,10 +196,13 @@ def build(J):
     m.tube('rope',[rope(a) for a in np.linspace(0,tau,41)],.68,8,up=PZ,shape=lambda i,a:1+.085*sin(a*3+i*2))
     m.tube('cross',[at(0,8.9,32.6),at(0,9.7,30.7),at(0,10.6,27.9)],.7,6)
     m.tube('cross',[at(x,9.85-.06*x*x,31.1) for x in [-2.05,0,2.05]],.6,6)
-    if 'ma0' in J: mace(m,J['ma0'],J['ma1'],J.get('hung',A(0,0,0))[0]>.5)
-    if J.get('hung',A(1,1,1))[0]>.5:
-        t=J['ma1'] if 'ma1' in J else at(1,13,23);d=unit(t-J['ma0']) if 'ma0' in J else Z;m.tube('leather',[at(1,10.2,26.5),lerp(at(1,10.6,26.3),t-d*3.6,.5)+PY*.5,t-d*3.7],.55,6);m.oval('leather',t-d*4.6-PY*.5,(PX,PY,PZ),(1.4,1.2,1.3),10,5)
-    else: m.oval('dark',at(.3,11.2,20.6),(PX,PY,PZ),(1.5,1.,1.3),10,5)   # the loop it hangs in
+    if hasattr(m, 'weapon'):
+        m.weapon(J)
+    else:
+        if 'ma0' in J: mace(m,J['ma0'],J['ma1'],J.get('hung',A(0,0,0))[0]>.5)
+        if J.get('hung',A(1,1,1))[0]>.5:
+            t=J['ma1'] if 'ma1' in J else at(1,13,23);d=unit(t-J['ma0']) if 'ma0' in J else Z;m.tube('leather',[at(1,10.2,26.5),lerp(at(1,10.6,26.3),t-d*3.6,.5)+PY*.5,t-d*3.7],.55,6);m.oval('leather',t-d*4.6-PY*.5,(PX,PY,PZ),(1.4,1.2,1.3),10,5)
+        else: m.oval('dark',at(.3,11.2,20.6),(PX,PY,PZ),(1.5,1.,1.3),10,5)   # the loop it hangs in
     for s,q in [('L',-1),('R',1)]:
         a,t=J['an'+s],J['to'+s];f=unit(t-a);sh_=unit(J['kn'+s]-a);x=unit(np.cross(f,sh_));u=np.cross(x,f)
         m.line=.23
@@ -207,7 +212,7 @@ def build(J):
             m.tube('leather',[a+f*y+x*i+u*h for i,h in [(-2.4,-.55),(-2.1,.5),(0,1),(2.1,.5),(2.4,-.55)]],.45,8)
         m.tube('skin',[a+sh_*.2,lerp(a,J['kn'+s],.3),lerp(a,J['kn'+s],.75)],[1.7,1.9,2.5])
         sleeve(m,J,s,q,X,Y,Z)
-    face(m,J)
+    portrait(m,J)
     return m
 def fist(m,h,w,J):
     """The hand closed round the club."""
@@ -262,7 +267,6 @@ def face(m,J):
         m.oval('eye',p(q*1.31,3.5,.04),ax,(.25,.14,.24),8,4)
         m.tube('hair',[p(q*.65,3.61,.57),p(q*1.42,3.34,.83),p(q*2.15,2.74,.58)],[.18,.26,.14],7)
         m.tube('lip',[p(0,3.72,-1.93),p(q*.7,3.62,-1.9),p(q*1.4,3.35,-1.66)],[.14,.16,.08],6)
-figure=build
 
 # ---- What only some pictures have
 def sheet(m,mat,P,dark=None,hem=0,line=None):
@@ -311,11 +315,10 @@ def bone(m,a,b,meat):
 def cord(m,a,b,out,n=16):
     """The cord he ties with, slack between his hands."""
     m.line=.1;c=lerp(a,b,.5)+out;m.tube('rope',curve([a,lerp(lerp(a,c,.55),a+out*.7,.35),c,lerp(lerp(b,c,.55),b+out*.7,.35),b],n//4),.34,6)
-_build=build
-def build(J):
+def build(J,mesh_type=Mesh,portrait=face):
     if 'clk' in J and J['clk'][0]<1.5:
         m=Mesh();m.ref=(A(0,0,-1),A(1,0,0));face(m,J);cloak(m,J,1);return m
-    m=_build(J)
+    m=_build(J,mesh_type,portrait)
     if min(J['anL'][2],J['anR'][2],J['toL'][2],J['toR'][2])>-2.5:
       for f,n in zip(m.f,m.m):   # cloth lies on the ground, it does not go through it
         if n in('robe','panel','habit','lining'):

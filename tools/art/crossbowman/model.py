@@ -41,8 +41,8 @@ class Mesh:
             rx,ry=(r if hasattr(r,'__len__') else (r,r));R.append((p,x*rx,y*ry))
         s.loft(mat,R,sides,shape=shape,**kw)
 def joints(z,job): return {str(n):p.astype(float) for n,p in zip(z['names'],z[job]) if np.isfinite(p).all()}
-def figure(J):
-    m=Mesh();m.line=.32;m.at={}
+def figure(J, mesh_type=Mesh):
+    m=mesh_type();m.line=.32;m.at={}
     Z=A(0,0,1);hip=(J['hiL']+J['hiR'])/2;sh=(J['shL']+J['shR'])/2
     z=unit(sh-hip);y=unit(np.cross(z,J['shR']-J['shL']));x=np.cross(y,z)
     m.ref=(-z,x)
@@ -112,6 +112,7 @@ def figure(J):
             if d@d<9.6: m.v[i]=c+unit(d)*3.1-Z*.3
     right=unit(np.cross(f,Z if z[2]>-.3 and abs(f[2])<.97 else z));u=np.cross(right,f)
     m.at['head']=len(m.v)
+    m.head_frame = c,right,f,u
     m.tube('hood',[sh+z,c-f-u*1.5],[2.45,2.15],12)
     def head(mat,rows):
         m.loft(mat,[(c+f*j+u*k,right*r,f*d) for j,k,r,d in rows],24 if mat=='helm' else 12)
@@ -149,8 +150,8 @@ def figure(J):
         m.tube('steel',[gun(-6,0,1.35),gun(10,0,1.35)],.28,6)
         m.tube('ridge',[gun(10,0,1.35),gun(12,0,1.35)],[.64,.04],6)
     return m
-def build(J):
-    m=figure(J)
+def build(J, mesh_type=Mesh):
+    m=figure(J,mesh_type)
     # Surface coordinates wrap around the coat. Alternating rows offset by half a link.
     for face,t in zip(m.f,m.m):
         if t not in ('chain','hauberk'):continue

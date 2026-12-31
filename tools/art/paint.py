@@ -1,7 +1,8 @@
 """paint.py FOLDER calibrate | FOLDER ANIM_FRAME...: paints a figure like the original sprites. Run in the engine's worktree with blender/bin/python.
 Folds, grime, crevice shadow and dark edges give every pixel a tone; the tone picks its colour from the original's own pixels of that
 material, dark to bright (FOLDER/tones.npz, made by calibrate). FOLDER needs model.py (joints, build), colors.py (C), poses.npz; optional
-KIND in colors.py: material -> cloth|metal|mail|rings (chain mail)|hair|skin|blade|leather|print|flat; OUT folder: out2."""
+KIND in colors.py: material -> cloth|metal|mail|rings (chain mail)|hair|skin|blade|leather|print|flat.
+A custom colors.shade(light, normal, painted) bypasses calibration and uses C directly. Output goes to out3."""
 import sys,os,ctypes,time,io,contextlib;from pathlib import Path
 H=Path(__file__).resolve().parent;D=Path(sys.argv[1]).resolve();sys.path[:0]=['tools',str(D)]
 try:import bpy
@@ -43,22 +44,27 @@ def tones(key,pad=0,dirs=range(16)):
         is_=lambda *q:np.isin(K,q)
         l=np.clip(n@u(np.array([-.63,-.74,1.14])),0,1);r=np.clip(n@u(np.array([-.36,-1.42,1.58])),0,1)
         k=.18+.72*l
-        # folds: long across the part's axis slowly, round it quickly; the skin and prints stay calm
-        fold=noise(c*[.62,.62,.13])+.55*noise(c*[1.3,1.3,.3]+7);big=noise(c*[.3,.3,.22]+5);dirt=noise(c*.8+3)+.6*noise(c*2.1);crease=noise(c*[.25,.25,.8]+11)
-        e=is_('cloth');k[e]=.12+.70*l[e]+.30*fold[e]+.22*crease[e]+.24*big[e]
-        e=is_('leather');k[e]+=.16*dirt[e]
-        e=is_('metal');k[e]=.05+.36*l[e]+1.1*r[e]**14+.26*dirt[e]+.48*big[e]-.34*np.clip((np.abs((c[e,2]/4.6+.35*big[e])%1-.5)-.36)*12,0,1)
-        e=is_('mail');k[e]=.05+.5*l[e]+.6*r[e]**6+.3*dirt[e]+.45*big[e]
-        # chain mail: staggered rows of links, each a glint above its own dark gap, on a coat that is nearly black in shade
-        e=is_('rings');g=c[e]/1.15;row=np.floor(g[:,2]);q=.5+.5*np.cos(np.pi*(g[:,0]+row))*np.cos(np.pi*g[:,1]);k[e]=.02+.42*l[e]+(.25+.45*l[e])*(q-.5)*1.5*(.8+.5*noise(g+row[:,None]*3.7))+.14*big[e]
-        # finer mail for small wide coats: the links show as uneven glitter, not as a board
-        e=is_('links');g=c[e]/.8;row=np.floor(g[:,2]);q=.5+.5*np.cos(np.pi*(g[:,0]+row))*np.cos(np.pi*g[:,1]);k[e]=.02+.45*l[e]+(.2+.35*l[e])*(q-.5)+.34*noise(c[e]*1.25+3)+.22*noise(c[e]*.55+8)
-        e=is_('fairhair');k[e]=.08+.72*l[e]+.30*noise(c[e]*[1.6,1.6,.35])+.12*fold[e]       # pale hair: fine strands, no dark blots
-        e=is_('board');k[e]=.06+1.15*l[e]+.10*dirt[e]                                       # painted shield: turns dark away from the light
-        e=is_('metal2','print');k[e]=.3+.5*l[e]+.22*dirt[e]+.2*big[e]
-        e=is_('blade');k[e]=.45+.4*l[e]+.12*dirt[e]
-        e=is_('hair');k[e]=.1+.45*l[e]+.5*noise(c[e]*[1.5,1.5,.3])+.45*noise(c[e]*[.5,.5,.45]+9)
-        k-=sh*.8
+        if hasattr(colors, "shade"):
+            k=colors.shade(l,n,sh)
+            if hasattr(colors, "surface"):
+                k=colors.surface(k,l,r,n,c,K,noise)
+        else:
+            # folds: long across the part's axis slowly, round it quickly; the skin and prints stay calm
+            fold=noise(c*[.62,.62,.13])+.55*noise(c*[1.3,1.3,.3]+7);big=noise(c*[.3,.3,.22]+5);dirt=noise(c*.8+3)+.6*noise(c*2.1);crease=noise(c*[.25,.25,.8]+11)
+            e=is_('cloth');k[e]=.12+.70*l[e]+.30*fold[e]+.22*crease[e]+.24*big[e]
+            e=is_('leather');k[e]+=.16*dirt[e]
+            e=is_('metal');k[e]=.05+.36*l[e]+1.1*r[e]**14+.26*dirt[e]+.48*big[e]-.34*np.clip((np.abs((c[e,2]/4.6+.35*big[e])%1-.5)-.36)*12,0,1)
+            e=is_('mail');k[e]=.05+.5*l[e]+.6*r[e]**6+.3*dirt[e]+.45*big[e]
+            # chain mail: staggered rows of links, each a glint above its own dark gap, on a coat that is nearly black in shade
+            e=is_('rings');g=c[e]/1.15;row=np.floor(g[:,2]);q=.5+.5*np.cos(np.pi*(g[:,0]+row))*np.cos(np.pi*g[:,1]);k[e]=.02+.42*l[e]+(.25+.45*l[e])*(q-.5)*1.5*(.8+.5*noise(g+row[:,None]*3.7))+.14*big[e]
+            # finer mail for small wide coats: the links show as uneven glitter, not as a board
+            e=is_('links');g=c[e]/.8;row=np.floor(g[:,2]);q=.5+.5*np.cos(np.pi*(g[:,0]+row))*np.cos(np.pi*g[:,1]);k[e]=.02+.45*l[e]+(.2+.35*l[e])*(q-.5)+.34*noise(c[e]*1.25+3)+.22*noise(c[e]*.55+8)
+            e=is_('fairhair');k[e]=.08+.72*l[e]+.30*noise(c[e]*[1.6,1.6,.35])+.12*fold[e]       # pale hair: fine strands, no dark blots
+            e=is_('board');k[e]=.06+1.15*l[e]+.10*dirt[e]                                       # painted shield: turns dark away from the light
+            e=is_('metal2','print');k[e]=.3+.5*l[e]+.22*dirt[e]+.2*big[e]
+            e=is_('blade');k[e]=.45+.4*l[e]+.12*dirt[e]
+            e=is_('hair');k[e]=.1+.45*l[e]+.5*noise(c[e]*[1.5,1.5,.3])+.45*noise(c[e]*[.5,.5,.45]+9)
+            k-=sh*.8
         # crevices: how far a pixel lies behind what surrounds it
         Z=np.zeros(W*W,'f');Z[ins]=dep[ins];Z=Z.reshape(W,W)[y0:y1,x0:x1];A=(fc>=0).reshape(W,W)[y0:y1,x0:x1];af=A.astype('f');occ=0
         for s,g in ((1.*Q,.16),(2.6*Q,.075)):occ=occ+g*np.clip(blur(Z*af,s)/np.maximum(blur(af,s),1e-3)-Z,0,5)
@@ -101,7 +107,7 @@ def room(key):
     "30 when a weapon reaches out of the usual picture"
     v=np.array(build(joints(z,key)).v);r=np.hypot(v[:,0],v[:,1]).max();return 30 if r+abs(cam[1])>54 or (v[:,2]*.819152+r*.573576-cam[2]).max()>84 or r*.573576+cam[2]+max(0,-v[:,2].min())>24 else 0
 def paint(key,path,pad=0):
-    lut=np.load(D/'tones.npz');L,names,W=tones(key,pad);sheet=np.zeros((4*W,4*W,4),np.uint8)
+    lut={} if hasattr(colors, 'shade') else np.load(D/'tones.npz');L,names,W=tones(key,pad);sheet=np.zeros((4*W,4*W,4),np.uint8)
     for d,(I,T,y0,x0) in enumerate(L):
         c=np.zeros((*I.shape,4))
         for i,n in enumerate(names):

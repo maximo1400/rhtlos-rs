@@ -59,8 +59,8 @@ def leg(J,s,q,X):
         u=t*(la+lb);p=hi+t_*u if u<=la else kn+s_*(u-la);w=1/(1+np.exp(-(u-la)/1.6));d=unit(t_*(1-w)+s_*w);p=p+d*max(t,0)**4*float(Q_['hem'])
         x=unit(X-d*d.dot(X));y=np.cross(x,d);tt=np.clip(t,0,1);return p+x*q*cos(ang)*np.interp(tt,SK,Q_['rw'])*k+y*sin(ang)*np.interp(tt,SK,Q_['rd'])*k*dep
     return f
-def build(J):
-    m=Mesh();P,C=J['pelvis'],J['chest'];X=unit(J['hiR']-J['hiL']);Zp=unit(C-P);Xc=unit(J['shR']-J['shL']);Zc=unit(J['neck']-C);Yc=np.cross(Zc,Xc);Yp=unit(np.cross(Zp,X))
+def build(J, mesh_type=Mesh, sculpt=None):
+    m=mesh_type();P,C=J['pelvis'],J['chest'];X=unit(J['hiR']-J['hiL']);Zp=unit(C-P);Xc=unit(J['shR']-J['shL']);Zc=unit(J['neck']-C);Yc=np.cross(Zc,Xc);Yp=unit(np.cross(Zp,X))
     fR,fL=leg(J,'R',1.,X),leg(J,'L',-1.,X)
     # ---- gown: one ring round both legs; white over the legs, lilac between them, a dark slit down either side where the stockinged leg shows
     apart=min(1.,max(0,np.linalg.norm(J['anR']-J['anL'])-5,1.6*np.linalg.norm(J['knR']-J['knL'])-6)/12);D=np.radians
@@ -107,7 +107,7 @@ def build(J):
         m.at['lo'+s]=len(m.v);m.line=.16;m.tube('arm',[lerp(el,wr,.02),lerp(el,wr,.35),lerp(el,wr,.75),wr+a*.2],[.95,1.1,.95,.8],6)
         m.at['ha'+s]=len(m.v);d=unit(ha-wr);x=unit(np.cross(d,A(0,0,1)) if abs(d[2])<.9 else np.cross(d,Yc));y=np.cross(d,x);m.line=.14;m.tube('hand',[wr-d*.2,wr+d*.9,wr+d*2.2,wr+d*3.1],[(.7,.7),(.9,.65),(.8,.5),(.35,.3)],6,y)
     m.at['head']=len(m.v)
-    head(m,J,Xc,Yc,Zc);m.at['rest']=len(m.v)
+    (sculpt or head)(m,J,Xc,Yc,Zc);m.at['rest']=len(m.v)
     # ---- cloak
     g=np.array([J[f'c{i}'] for i in range(NR*NC)]).reshape(NR,NC,3);g=up(up(g,3,0),3,1);n,c=g.shape[:2];g=g+unit(np.cross(np.gradient(g,axis=0),np.gradient(g,axis=1)))*(OUT+.9*np.linspace(0,1,n)**3)[:,None,None];wd=1.2+.3*np.linspace(0,1,n)[:,None]**2;g[:,0]+=unit(g[:,0]-g[:,1])*wd;g[:,-1]+=unit(g[:,-1]-g[:,-2])*wd;g[-1]+=unit(g[-1]-g[-2])*(1.+RAG[:c])[:,None];nv=unit(np.cross(np.gradient(g,axis=0),np.gradient(g,axis=1)));g+=nv*(FOLD[:c][None]*smooth(.05,.8,np.linspace(0,1,n))[:,None])[...,None];g[...,2]=np.maximum(g[...,2],.35) if min(J['anL'][2],J['anR'][2])>-.8 else g[...,2]   # not while she hangs below a ledge
     nr=nk+Zc*.9-Yc*.3;cap=[]   # over the shoulders to the neck

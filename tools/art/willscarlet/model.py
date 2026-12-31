@@ -12,6 +12,7 @@ class Mesh:
     def loft(s,mat,rings,sides=20,closed=True,shape=None,dark=None,length=None,move=None,paint=None):
         n0=len(s.v);s.k+=1;far=0;o=s.k*17.3;F=FACES.get(mat)
         if F: sides=2*F*max(1,round(sides/(2*F)))
+        sides *= getattr(s, "density", 1)
         for i,(p,x,y) in enumerate(rings):
             rr=max(np.linalg.norm(x),np.linalg.norm(y));far+=np.linalg.norm(p-rings[i-1][0]) if i else 0
             for j in range(sides):
@@ -41,8 +42,8 @@ class Mesh:
             rx,ry=(r if hasattr(r,'__len__') else (r,r));R.append((p,x*rx,y*ry))
         s.loft(mat,R,sides,shape=shape,**kw)
 def joints(z,k):return dict(zip(z['names'],z[k]))
-def figure(J):
- m=Mesh();m.line=.32
+def figure(J, mesh_type=Mesh):
+ m=mesh_type();m.line=.32
  X,Y,Z=np.eye(3);p=J['pelvis'];c=J['chest'];z=unit(c-p);y=unit(np.cross(z,J["shR"]-J["shL"]));x=np.cross(y,z);m.ref=(-z,x)
  gear=J.get("gear",A(0,0,1));special=J.get("special",A(0,0,0))
  if special[1]:
@@ -137,6 +138,7 @@ def figure(J):
   for a,b in [(right,down),(down,right)]:
    t=pt(u,v,-.54)
    m.tube('motif',[t-r*a,t,t+r*a],[.05,.55,.05],4)
+ if hasattr(m,'shield_trim'):m.shield_trim(pt,right,down,y)
  if not gear[2]:return m
  m.at['flail']=len(m.v)
  # Flail

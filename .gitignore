@@ -28,3 +28,9 @@ __pycache__/
 # OS / editor noise
 .DS_Store
 Thumbs.db
+
+# Local White Hart animation and costume fits
+/tools/art/guard_a/poses.npz
+/tools/art/soldier_b/poses.npz
+/tools/art/marian/shape.npz
+/tools/art/tuck/robe.npz

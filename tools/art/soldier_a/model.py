@@ -93,12 +93,12 @@ def shield(m,c,u,n):
     for p,q in zip(ring,ring[1:]+ring[:1]): m.f.append((f+p,f+q,b+q,b+p));m.m.append('shedge')
     m.line=.2
     return P
-def build(J):
-    m=Mesh();up=A(0,0,1);mid=lambda a:(J[a+'L']+J[a+'R'])/2
+def build(J, mesh_type=Mesh, width=1., detail=1, stripes=(4,5,13,14)):
+    m=mesh_type();up=A(0,0,1);mid=lambda a:(J[a+'L']+J[a+'R'])/2
     hips,sh,be=mid('hi'),mid('sh'),J['be'];px=unit(J['hiR']-J['hiL']);cx=unit(J['shR']-J['shL']);H=np.linalg.norm(sh-hips)
     ax=lambda t:hips*(1-t)*(1-2*t)+4*be*t*(1-t)+sh*t*(2*t-1);tn=lambda t:unit(hips*(4*t-3)+be*(4-8*t)+sh*(4*t-1))
     def ring(t,w,d,off=0,ext=0):
-        z=tn(min(max(t,0),1));x=unit(lerp(px,cx,min(max(t,0),1)));y=unit(np.cross(z,x));x=np.cross(y,z);c=ax(min(t,1))+(z*(t-1)*H if t>1 else 0);return (c+y*off,x*w,y*d)
+        z=tn(min(max(t,0),1));x=unit(lerp(px,cx,min(max(t,0),1)));y=unit(np.cross(z,x));x=np.cross(y,z);c=ax(min(t,1))+(z*(t-1)*H if t>1 else 0);return (c+y*off,x*w*width,y*d)
     sp=unit(sh-hips);m.ref=(-sp,unit(px-sp*px.dot(sp)))
     # Legs: mail, a plate on the knee, a black band under it, pointed shoes
     for s in 'LR':
@@ -116,7 +116,7 @@ def build(J):
     # Tabard: one coat from the neck to the hem. Below the hips it lies round both thighs (the hull of two circles).
     top=[(1.11,3.3,3.0,.2),(1.085,6.6,3.5,.1),(1.03,8.2,4.1,0),(.90,7.75,4.7,.1),(.76,7.15,4.95,.2),(.63,6.9,5.0,.2),(.60,6.85,5.0,.2),(.47,6.7,4.9,.2),(.44,6.7,4.9,.2),(.3,6.55,4.8,.1),(.14,6.6,4.9,0),(.0,6.7,5.0,0)]
     R=[ring(*t) for t in top];SB=(4,8)   # stripe between rings
-    S=40;dz=unit(lerp(-sp,-up,.35));rows=[]   # rows[i][j] points
+    S=40*detail;dz=unit(lerp(-sp,-up,.35));rows=[]   # rows[i][j] points
     fo=lambda i,a:1.-.022*(crease(3*a+.3+i*.15)+.7*crease(2*a+1.3-i*.2))
     for i,(p,x,y) in enumerate(R):
         rows.append([p+x*cos(a)*flat(8,a)*fo(i,a)+y*sin(a)*flat(8,a)*fo(i,a) for a in (tau*j/S for j in range(S))])
@@ -126,14 +126,14 @@ def build(J):
         c0=(cs[0]+cs[1])/2
         for j in range(S):
             a=tau*j/S;D=x*cos(a)+y*sin(a);w=1/(1+np.exp(np.clip((cs[0]-cs[1]).dot(D)/.7,-30,30)));k=flat(8,a)*fo(9+n,a)*1.
-            row.append(lerp(cs[0],cs[1],w)+D*rad*k*(1-.13*abs(sin(a))**2*(1-abs(w-.5)*2)))
+            row.append(lerp(cs[0],cs[1],w)+D*rad*width*k*(1-.13*abs(sin(a))**2*(1-abs(w-.5)*2)))
         rows.append(row)
     n0=len(m.v);far=0
     for i,row in enumerate(rows):
         far+=np.linalg.norm(np.mean(row,0)-np.mean(rows[i-1],0)) if i else 0
         for j,p in enumerate(row):
             a=tau*j/S;m.v.append(p);m.t.append((60+6.5*cos(a),5*sin(a),far));m.d.append(.16*crease(3*a+.3+i*.15)+(.08 if i>=16 else 0)+(.14 if 8<=i<=11 else .08 if i in(6,7) else 0)+(.42 if i in(4,6) else 0)-.32*max(0,.15-sin(a)));m.w.append(.45)
-    mats=lambda i:'stripe' if i in(4,5,13,14) else 'hem' if i>=15 else 'tab'
+    mats=lambda i:'stripe' if i in stripes else 'hem' if i>=15 else 'tab'
     for i in range(1,len(rows)):
         for j in range(S):
             b=n0+i*S;l,r=b+j,b+(j+1)%S;m.f.append((l-S,l,r,r-S));m.m.append(mats(i-1))

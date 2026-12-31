@@ -16,6 +16,46 @@ use std::time::{Duration, Instant};
 
 /// One opened-up building is up to 10 MB, so leave room for several and their animations.
 const BUDGET: usize = 192 * 1024 * 1024;
+
+/// Antialias only the binary silhouette of a 4× bake. Preserve the original
+/// colour inside the sprite, including small features like eyes and stitching.
+pub(super) fn filter_four_x(rgba: &mut [u8], w: usize) {
+    let pixels = rgba.as_chunks_mut::<4>().0;
+    let h = pixels.len() / w;
+    let mut rows = vec![[0u16; 4]; 3 * w];
+    for y in 0..h {
+        // Read the next row before replacing the current one.
+        for sy in (if y == 0 { 0 } else { y + 1 })..=(y + 1).min(h - 1) {
+            let src = &pixels[sy * w..(sy + 1) * w];
+            for x in 0..w {
+                let mut sum = [0; 4];
+                for (i, weight) in [(x.saturating_sub(1), 1), (x, 2), ((x + 1).min(w - 1), 1)] {
+                    if src[i][3] != 0 {
+                        for c in 0..3 {
+                            sum[c] += weight * u16::from(src[i][c]);
+                        }
+                        sum[3] += weight;
+                    }
+                }
+                rows[sy % 3 * w + x] = sum;
+            }
+        }
+        for x in 0..w {
+            let a = rows[y.saturating_sub(1) % 3 * w + x];
+            let b = rows[y % 3 * w + x];
+            let c = rows[(y + 1).min(h - 1) % 3 * w + x];
+            let sum = |k: usize| a[k] + 2 * b[k] + c[k];
+            let weight = sum(3);
+            if weight > 0 && weight < 16 {
+                let p = &mut pixels[y * w + x];
+                for k in 0..3 {
+                    p[k] = ((sum(k) + weight / 2) / weight) as u8;
+                }
+                p[3] = ((255 * weight + 8) / 16) as u8;
+            }
+        }
+    }
+}
 /// Also bound fully occluded placements, which have no textures.
 const FRAME_LIMIT: usize = 4096;
 /// Memory cap for decoded frames waiting to be uploaded on the render thread.
@@ -178,6 +218,11 @@ impl Drop for InFlightGuard<'_> {
     }
 }
 
+// PackReader has already validated both dimensions against the original bank.
+fn quadrupled(bank: &SpriteBank, id: u32, width: u32) -> bool {
+    bank.frame(id).is_some_and(|f| width >= 4 * u32::from(f.width))
+}
+
 fn execute_job(cfg: &PrepConfig, reader: &mut PackReader, job: PrepJob) -> PrepOut {
     match job {
         PrepJob::HdPrepared(src, key) => {
@@ -189,6 +234,9 @@ fn execute_job(cfg: &PrepConfig, reader: &mut PackReader, job: PrepJob) -> PrepO
                 return PrepOut::HdPrepared(Err(()));
             };
             match reader.load(root, &cfg.bank, key.frame) {
+                Ok(frame) if quadrupled(&cfg.bank, key.frame, frame.0) => {
+                    PrepOut::HdPrepared(Ok(prepare_frame_pixels::<4>(cfg.env, key, &[], None, frame)))
+                }
                 Ok(frame) => PrepOut::HdPrepared(Ok(prepare_frame_pixels::<2>(cfg.env, key, &[], None, frame))),
                 Err(_) => PrepOut::HdPrepared(Err(())),
             }
@@ -802,7 +850,19 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             cache.missing.insert(key.frame);
             return false;
         };
-        let Some(tex) = self.upload_frame::<2>(key, masks, frame) else {
+        let uploaded = if quadrupled(self.bank, key.frame, frame.0) {
+            let mut draw_key = key;
+            if self.bank.frame(key.frame).is_some_and(|f| frame.0 > 4 * u32::from(f.width))
+                && let Some((x, y, ..)) = &mut draw_key.masked
+            {
+                *x -= crate::hdcharacters::MARGIN as i32;
+                *y -= crate::hdcharacters::MARGIN as i32;
+            }
+            self.upload_frame::<4>(draw_key, masks, frame)
+        } else {
+            self.upload_frame::<2>(key, masks, frame)
+        };
+        let Some(tex) = uploaded else {
             return false;
         };
         self.hd_characters.as_mut().unwrap().insert(key, tex, self.draws, masks.to_vec());
@@ -1163,6 +1223,90 @@ mod tests {
         assert!(original == draw(false, 2.));
         std::fs::write(&path, b"RHCHAR01").unwrap();
         assert!(original == draw(true, 2.), "truncated pack");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn four_x_filter_preserves_colour_at_transparent_edges() {
+        let mut detail = [24, 50, 30, 255].repeat(9);
+        detail[16..20].copy_from_slice(&[251, 193, 60, 255]);
+        let original = detail.clone();
+        filter_four_x(&mut detail, 3);
+        assert_eq!(detail, original);
+        let mut px = [0u8; 36];
+        px[16..20].copy_from_slice(&[240, 80, 20, 255]);
+        filter_four_x(&mut px, 3);
+        for (p, alpha) in px.chunks_exact(4).zip([16, 32, 16, 32, 64, 32, 16, 32, 16]) {
+            assert_eq!(p, [240, 80, 20, alpha]);
+        }
+        for w in [1, 2, 7] {
+            for h in [1, 2, 9] {
+                let mut flat = [32, 80, 60, 255].repeat(w * h);
+                let original = flat.clone();
+                filter_four_x(&mut flat, w);
+                assert_eq!(flat, original);
+            }
+        }
+    }
+
+    #[test]
+    fn four_x_people_keep_their_bank_size_and_shadow() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let p = scene.sprite_placement_at(scene.start_hero().unwrap(), 0).unwrap();
+        let id = p.bank_frame;
+        let (w, h, src) = bank.decode_565(id).unwrap();
+        let root = std::env::temp_dir().join(format!("rh-4x-{}", std::process::id()));
+        let path = hdcharacters::path(&root, id);
+        let crc = source_crc(w, h, &src);
+        let tag = u32::from_le_bytes(*b"RH4X");
+        let write = |px| {
+            Group::open(&path).unwrap().update(&path, id / GROUP * GROUP, tag, &[(id, (crc, px))].into()).unwrap();
+        };
+        write(vec![0xf81f; src.len() * 4]);
+        assert!(hdcharacters::load(&root, &bank, id).is_err());
+        let mut pixels = vec![0xf81f; src.len() * 16];
+        pixels[0] = KEY_SHADOW;
+        write(pixels);
+        let raw = hdcharacters::load(&root, &bank, id).unwrap();
+        assert_eq!((raw.0, raw.1), (4 * w, 4 * h));
+        assert_eq!(PackReader::default().load(&root, &bank, id).unwrap(), raw);
+        let mut canvas = Canvas::from_surface(Surface::new(480, 400, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut r = SceneRenderer::new(&creator, &bank, &scene).unwrap();
+        r.set_remade_people(Some(root.clone()));
+        let cam = Camera::centered_on((p.x as f32 + 20., p.y as f32 + 30.), (480, 400), 4.);
+        r.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
+        let cache = r.hd_characters.as_ref().unwrap();
+        let tex = &cache.frames.iter().find(|(k, _)| k.frame == id).unwrap().1.0;
+        assert_eq!((tex.src.w as u32, tex.src.h as u32), (4 * w, 4 * h));
+        assert!(r.hd_frame_usage().1 >= src.len() * 16 * 4);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn padded_four_x_keeps_the_bank_anchor() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let id = scene.sprite_placement_at(scene.start_hero().unwrap(), 0).unwrap().bank_frame;
+        let (w, h, src) = bank.decode_565(id).unwrap();
+        let root = std::env::temp_dir().join(format!("rh-4p-{}", std::process::id()));
+        let path = hdcharacters::path(&root, id);
+        let tag = u32::from_le_bytes(*b"RH4P");
+        let crc = source_crc(w, h, &src);
+        let size = (4 * (w + 16), 4 * (h + 16));
+        let mut pixels = vec![0x7c0; (size.0 * size.1) as usize];
+        pixels[0] = 0xf81f;
+        Group::open(&path).unwrap().update(&path, id / GROUP * GROUP, tag, &[(id, (crc, pixels))].into()).unwrap();
+        let raw = hdcharacters::load(&root, &bank, id).unwrap();
+        assert_eq!((raw.0, raw.1), size);
+        assert_eq!(raw.2[0], 0xf81f);
+        assert_eq!(PackReader::default().load(&root, &bank, id).unwrap(), raw);
+        assert!(quadrupled(&bank, id, raw.0));
+        let rect = sdl3::render::FRect::new(0., 0., raw.0 as f32, raw.1 as f32);
+        assert_eq!(crate::render::character_margin(rect, w as i32), 8);
         std::fs::remove_dir_all(root).unwrap();
     }
 

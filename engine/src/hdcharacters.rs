@@ -1,4 +1,4 @@
-//! Local 2× character art. Group consecutive bank IDs into small files, but compress
+//! Local 2× and 4× character art. Group consecutive bank IDs into small files, but compress
 //! each frame independently so drawing one pose never decodes a whole animation.
 //! A fixed index allows sparse, overlapping selections and constant-time lookups.
 
@@ -14,6 +14,17 @@ pub const GROUP: u32 = 128;
 const MAGIC: &[u8; 8] = b"RHCHAR01";
 const ENTRY: usize = 16;
 const HEADER: usize = MAGIC.len() + GROUP as usize * ENTRY;
+// The model field belongs to each frame. A pack may mix resolutions.
+/// RH4P keeps the bank anchor with an eight-world-pixel margin on each side.
+pub(crate) const MARGIN: u32 = 8;
+fn frame_dimensions(tag: u32, w: u32, h: u32) -> (u32, u32) {
+    match &tag.to_le_bytes() {
+        b"RH4P" => (4 * (w + 2 * MARGIN), 4 * (h + 2 * MARGIN)),
+        b"RH4X" => (4 * w, 4 * h),
+        _ => (2 * w, 2 * h),
+    }
+}
+
 /// Open `.rhc` files kept per reader (32 KiB of cached index headers).
 const READER_CACHE_FILES: usize = 16;
 
@@ -154,7 +165,7 @@ fn inflate_frame(compressed: &[u8], expected_u16s: usize) -> Result<Vec<u16>> {
 pub fn load(root: &Path, bank: &SpriteBank, id: u32) -> Result<(u32, u32, Vec<u16>)> {
     let mut f = File::open(path(root, id))?;
     let file_len = f.metadata()?.len();
-    let [crc, _, offset, len] = read_entry(&mut f, id)?;
+    let [crc, tag, offset, len] = read_entry(&mut f, id)?;
     ensure!(
         offset as usize >= HEADER
             && len > 0
@@ -166,8 +177,9 @@ pub fn load(root: &Path, bank: &SpriteBank, id: u32) -> Result<(u32, u32, Vec<u1
     f.seek(SeekFrom::Start(offset.into()))?;
     let mut compressed = vec![0u8; len as usize];
     f.read_exact(&mut compressed)?;
-    let pixels = inflate_frame(&compressed, src.len() * 4)?;
-    Ok((2 * w, 2 * h, pixels))
+    let (w, h) = frame_dimensions(tag, w, h);
+    let pixels = inflate_frame(&compressed, w as usize * h as usize)?;
+    Ok((w, h, pixels))
 }
 
 struct OpenGroup {
@@ -213,7 +225,7 @@ impl PackReader {
         let Some((f, file_len, head)) = self.open[pos].file.as_mut() else {
             bail!("missing or invalid character pack");
         };
-        let [crc, _, offset, len] = entry_from_header(head, id);
+        let [crc, tag, offset, len] = entry_from_header(head, id);
         ensure!(
             offset as usize >= HEADER
                 && len > 0
@@ -228,8 +240,9 @@ impl PackReader {
         }
         f.seek(SeekFrom::Start(offset.into()))?;
         f.read_exact(&mut self.buf[..len_usize])?;
-        let pixels = inflate_frame(&self.buf[..len_usize], src.len() * 4)?;
-        Ok((2 * w, 2 * h, pixels))
+        let (w, h) = frame_dimensions(tag, w, h);
+        let pixels = inflate_frame(&self.buf[..len_usize], w as usize * h as usize)?;
+        Ok((w, h, pixels))
     }
 }
 

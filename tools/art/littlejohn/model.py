@@ -57,8 +57,8 @@ def fine(R,n):
     return list(zip(*(curve([r[i] for r in R],n) for i in range(3))))
 def crease(v): return (1-abs(sin(v)))**3   # a narrow valley at every multiple of pi
 def smooth(a,b,x): x=min(max((x-a)/(b-a),0),1);return x*x*(3-2*x)
-def body(J):
-    m=Mesh();m.press=0.;up=A(0,0,1);J={k:np.asarray(v,float) for k,v in J.items()}
+def body(J,mesh_type=Mesh,portrait=None,arm=None):
+    m=mesh_type();m.press=0.;up=A(0,0,1);J={k:np.asarray(v,float) for k,v in J.items()}
     hc=(J['hiL']+J['hiR'])/2;sc=(J['shL']+J['shR'])/2;bz=unit(sc-hc);lie=1-smooth(cos(radians(65)),cos(radians(28)),bz[2]);UP=up
     thm=(unit(J['knL']-J['hiL'])+unit(J['knR']-J['hiR']))/2;curl=lie*(1-smooth(.1,.75,-thm.dot(bz)));up=unit(lerp(up,bz,lie))
     px=unit(J['hiR']-J['hiL']);cx=unit(J['shR']-J['shL']);H=np.linalg.norm(sc-hc)
@@ -146,11 +146,15 @@ def body(J):
         C=[sh-cx*q*5.4+bz*2.5,sh-cx*q*1.9+bz*1.15,sh-cx*q*1.2+bz*.5+ud*1.0,lerp(sh,el,.26)-cx*q*.75,lerp(sh,el,.47)-cx*q*.35];cr_=[2.2,3.15,3.5,3.45,3.95]
         C=[lerp(u,v,i/4) for u,v in zip(C,C[1:]) for i in range(4)]+[C[-1]];cr_=list(np.interp(np.linspace(0,4,17),range(5),cr_))
         m.tube('cape',C,cr_,24,shape=lambda i,a:1.02-.03*crease(2.5*a+i*.1)*smooth(4,16,i),dark=lambda t,a:.3*smooth(.62,1,t)-.06+.10*crease(2.5*a+1),move=lambda i,a:ud*rag(a,3.+q)*1.5*smooth(12,16,i))
-        q2=curve([lerp(sh,el,.3),lerp(sh,el,.75),el,lerp(el,wr,.6)],4)
-        m.tube('sleeve',q2,list(np.linspace(1.75,1.55,len(q2))),18,shape=lambda i,a:1-.07*crease(i*.8+.4*sin(a)),dark=lambda t,a:.35*(1-smooth(0,.35,t))+.15*crease(t*9+.4*sin(a)))
-        w0=lerp(el,wr,.46);w1=wr;d0=unit(wr-el)
-        m.tube('bracer',[w0,lerp(w0,w1,.12),lerp(w0,w1,.9),w1+d0*.4],[1.9,2.0,1.75,1.8],16)
-        for t in (.1,.5,.9): m.tube('strap',[lerp(w0,w1,t-.06),lerp(w0,w1,t+.06)],[2.06-.28*t]*2,16)
+        d0=unit(wr-el)
+        if arm:
+            arm(m,sh,el,wr)
+        else:
+            q2=curve([lerp(sh,el,.3),lerp(sh,el,.75),el,lerp(el,wr,.6)],4)
+            m.tube('sleeve',q2,list(np.linspace(1.75,1.55,len(q2))),18,shape=lambda i,a:1-.07*crease(i*.8+.4*sin(a)),dark=lambda t,a:.35*(1-smooth(0,.35,t))+.15*crease(t*9+.4*sin(a)))
+            w0=lerp(el,wr,.46);w1=wr
+            m.tube('bracer',[w0,lerp(w0,w1,.12),lerp(w0,w1,.9),w1+d0*.4],[1.9,2.0,1.75,1.8],16)
+            for t in (.1,.5,.9): m.tube('strap',[lerp(w0,w1,t-.06),lerp(w0,w1,t+.06)],[2.06-.28*t]*2,16)
         d=unit(lerp(d0,unit(ha-wr),.6));sd=unit(cx*q-d*d.dot(cx*q));f=np.cross(sd,d)*q
         pc=wr+d*1.5
         m.oval('hand',pc,(f,sd,d),(2.1,1.35,2.1),12,6)
@@ -159,6 +163,14 @@ def body(J):
             m.tube('hand',[o,lerp(o,e,.55)+sd*.12,e],[.8,.76,.62],8)
         o=pc+f*1.2-d*.3;m.tube('hand',[o,o+f*.9+d*.7,o+f*1.05+d*1.8],[1.,.9,.66],8)
     m.ref=(bz,m.ref[1])
+    (portrait or head)(m,J,sc,bz,H,nk,cx,cy)
+    m.line=.4
+    if not staff: return m
+    a,b=J['bow0'],J['bow2'];T=np.linspace(0,1,49);onback=lambda t:min(m.press,1)*(lambda h:smooth(.2,.5,h)*(1-smooth(1.0,1.35,h)))((lerp(a,b,t)-hc).dot(bz)/H)
+    m.tube('staff',[lerp(a,b,t) for t in T],[.78+.08*sin(t*23)+.06*sin(t*61+1) for t in T],12,length=85,dark=lambda t,a_:1.15*onback(t),paint=lambda i,a_:'staffd' if onback(i/48)>.6 else 'staff')
+    return m
+
+def head(m,J,sc,bz,H,nk,cx,cy):
     # Head: brown hair cropped above the ears, bare temples and nape, heavy brows, a moustache that hangs down to the chin
     hd=J['head'];f=unit(J['hdf']-hd);hz=unit(J['hdu']-hd);hx=unit(np.cross(f,hz));hz=np.cross(hx,f);f,hz=f*cos(TILT)+hz*sin(TILT),hz*cos(TILT)-f*sin(TILT)   # the fit's soft head looks lower than his face
     HS=1.03;at=lambda i,j,k:hd+(hx*i*.72+f*(j+HY)+hz*(k+HZ))*HS;ax=(hx,f,hz)
@@ -178,11 +190,7 @@ def body(J):
     m.loft('temple',[(at(0,j,k),hx*w*.9,f*d) for j,k,w,d in ((.0,1.5,2.78,3.2),(.05,2.3,2.8,3.2),(.05,3.0,2.6,3.0),(-.1,3.4,2.3,2.7))],22)
     m.loft('hair',[(at(0,j,k),hx*w*.92,f*d) for j,k,w,d in ((-1.6,.6,1.9,1.85),(-1.25,1.5,2.6,2.25),(-1.05,2.3,2.88,2.45),(-.8,3.0,2.75,2.65),(-.6,3.5,2.35,2.5),(-.5,3.95,1.4,1.7),(-.5,4.05,.3,.5))],20,shape=lambda i,a:1-.04*crease(3.5*a+i*.5))
     m.tube('collar',[nk+cx*3.+cy*2.2-bz*1.4,nk+cx*1.5+cy*3.8-bz*2.7,nk+cy*4.2-bz*3.2,nk-cx*1.5+cy*3.8-bz*2.7,nk-cx*3.+cy*2.2-bz*1.4],[.5,.65,.7,.65,.5],10)
-    m.line=.4
-    if not staff: return m
-    a,b=J['bow0'],J['bow2'];T=np.linspace(0,1,49);onback=lambda t:min(m.press,1)*(lambda h:smooth(.2,.5,h)*(1-smooth(1.0,1.35,h)))((lerp(a,b,t)-hc).dot(bz)/H)
-    m.tube('staff',[lerp(a,b,t) for t in T],[.78+.08*sin(t*23)+.06*sin(t*61+1) for t in T],12,length=85,dark=lambda t,a_:1.15*onback(t),paint=lambda i,a_:'staffd' if onback(i/48)>.6 else 'staff')
-    return m
+
 BOOT_TOP,HY,HZ,TILT=.34,.8,1.,.2
 def joints(z,job): return {str(n):p.astype(float) for n,p in zip(z['names'],z[job]) if np.isfinite(p).all()}
 def cloak(J):

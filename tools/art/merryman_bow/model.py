@@ -40,8 +40,8 @@ class Mesh:
             rx,ry=(r if hasattr(r,'__len__') else (r,r));R.append((p,x*rx,y*ry))
         s.loft(mat,R,sides,shape=shape,**kw)
 def joints(z,job): return {str(n):p.astype(float) for n,p in zip(z['names'],z[job]) if np.isfinite(p).all()}
-def figure(J):
-    m=Mesh();m.line=.32
+def figure(J,mesh_type=Mesh):
+    m=mesh_type();m.line=.32
     Z=A(0,0,1);hip=(J['hiL']+J['hiR'])/2;sh=(J['shL']+J['shR'])/2
     z=unit(sh-hip);y=unit(np.cross(z,J['shR']-J['shL']));x=np.cross(y,z)
     m.ref=(-z,x)
@@ -68,15 +68,18 @@ def figure(J):
     H=np.linalg.norm(sh-hip)
     coat('tab',[(-H-6.2,7.02,5.7),(-H,6.7,5.32),(-10,4.86,3.99),(-4,6.18,4.72),(0,7.1,4.1),(1,4,3)])
     coat('belt',[(-13,5.95,4.9),(-11,5.65,4.61)])
-    m.loft('mantle',[(sh-z*4.1,x*10.13,y*5.7-z*1.45),(sh-z*2.2,x*9.4,y*5.75-z*1.2),(sh+z*.7,x*7.7,y*5.24-z*.6),(sh+z*3.7,x*4.44,y*4.29),(sh+z*5+y,x*3.25,y*3)],16)
-    m.at['head']=len(m.v)
-    c=J['head'];f=unit(J['face']);r=unit(np.cross(f,z));u=np.cross(r,f)
-    def head(mat,rows):m.loft(mat,[(c+f*d+u*j,r*w,f*l) for j,d,w,l in rows],12)
-    head('hood',[(-6.7,-1.4,4.7,4.04),(-3,-1.14,3.81,3.85),(.2,-.41,3.7,4.27),(2.55,.19,3.03,3.84),(4,.44,1.44,2.01),(4.22,.35,.31,.46)])
-    head('skin',[(-3.32,2.85,1.47,1.52),(-1.64,2.5,2.14,2.0),(.6,2.2,2.05,1.95),(1.52,2.3,1.54,1.68)])
-    head('skin',[(-1.61,4.17,.48,.39),(-.91,4.41,.48,.66),(.04,4,.36,.33)])
-    for i in [-1,1]:m.oval('eye',c+r*i*.96+f*4.39-u*.23,(r,f,u),(.34,.3,.17),6,3)
-    m.tube('hood',[c-f*2.4,c-f*5-u*1.8,c-f*6-u*5],[2.45,1.59,.52])
+    if hasattr(m,'costume'):
+        m.costume(J,at,x,y,z)
+    else:
+        m.loft('mantle',[(sh-z*4.1,x*10.13,y*5.7-z*1.45),(sh-z*2.2,x*9.4,y*5.75-z*1.2),(sh+z*.7,x*7.7,y*5.24-z*.6),(sh+z*3.7,x*4.44,y*4.29),(sh+z*5+y,x*3.25,y*3)],16)
+        m.at['head']=len(m.v)
+        c=J['head'];f=unit(J['face']);r=unit(np.cross(f,z));u=np.cross(r,f)
+        def head(mat,rows):m.loft(mat,[(c+f*d+u*j,r*w,f*l) for j,d,w,l in rows],12)
+        head('hood',[(-6.7,-1.4,4.7,4.04),(-3,-1.14,3.81,3.85),(.2,-.41,3.7,4.27),(2.55,.19,3.03,3.84),(4,.44,1.44,2.01),(4.22,.35,.31,.46)])
+        head('skin',[(-3.32,2.85,1.47,1.52),(-1.64,2.5,2.14,2.0),(.6,2.2,2.05,1.95),(1.52,2.3,1.54,1.68)])
+        head('skin',[(-1.61,4.17,.48,.39),(-.91,4.41,.48,.66),(.04,4,.36,.33)])
+        for i in [-1,1]:m.oval('eye',c+r*i*.96+f*4.39-u*.23,(r,f,u),(.34,.3,.17),6,3)
+        m.tube('hood',[c-f*2.4,c-f*5-u*1.8,c-f*6-u*5],[2.45,1.59,.52])
     m.at['rest']=len(m.v)
     if J['bowF'][2]<0:
         m.tube('staff',[lerp(J['bowD'],J['bowU'],t) for t in np.linspace(0,1,25)],[.75+.05*sin(i*1.72) for i in range(25)],8)
