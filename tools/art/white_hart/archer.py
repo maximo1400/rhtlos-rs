@@ -51,7 +51,7 @@ class Archer(Mesh):
         super().loft(mat,rings,max(24,sides*4),**kw)
 
 
-def build(J):
+def build(J,mesh_type=Archer,portrait=None):
     J = J.copy()
     sh = (J['shL']+J['shR'])/2
     z = unit(sh-(J['hiL']+J['hiR'])/2)
@@ -67,7 +67,7 @@ def build(J):
         f = unit(J.get('face',y))
         J['face'] = unit(f-z*max(0,f.dot(z)-.18)*.8)
     J['head'] = J['head']+.65*z
-    m = fitted(J,Archer)
+    m = fitted(J,mesh_type)
     m.line = .17
     for s in 'LR':
         e,w = J['el'+s],J['wr'+s]
@@ -104,6 +104,10 @@ def build(J):
     f = unit(J.get('face',y+z*.42))
     r = unit(np.cross(f,z))
     u = np.cross(r,f)
+    m.head_frame = c,r,f,u
+    if portrait is not None:
+        portrait(m,c,r,f,u)
+        return m
     for sign in (-1,1):
         m.tube('hair',[c+r*sign*a+f*b+u*h for a,b,h in
                        [(.26,2.76,-.05),(.83,2.66,.13),(1.45,2.19,.06)]],

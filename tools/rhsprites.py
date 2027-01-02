@@ -16,7 +16,7 @@ robinhood.dic (index, little-endian)
 
 robinhood.bks (pixel data, no header)
     Paletted frame: height rows of ceil(width/4) u16 indices; index i -> palette entry i (4 pixels).
-    Unpaletted frames (palette 0xFFFF, ~10k): encoding not decoded yet.
+    Unpaletted frames (palette 0xFFFF, 10,134): row-span RGB565 (decoded by rhsprites_raw.py; see notes/rawsprites.md).
 
 Usage:
     rhsprites.py info
@@ -24,17 +24,37 @@ Usage:
 """
 import argparse
 import mmap
+import os
 import struct
 import sys
 import zlib
 from pathlib import Path
 
 TRANSPARENT = {0x07C0, 0x07E0}
-# 0x001F (pure blue) appears under characters' feet in 212k palette slots: inferred shadow key,
-# drawn here as translucent black. Exact engine blend not yet confirmed in Game.exe.
+KEY_TRANSPARENT = 0x07C0
+KEY_TRANSPARENT_ALT = 0x07E0
+# 0x001F (pure blue): confirmed shadow key (background darkened to 153/256 in FUN_005ec5f0; see notes/rendering.md),
+# drawn here as translucent black.
 SHADOW = 0x001F
 SHADOW_RGBA = bytes((0, 0, 0, 110))
-DATA_DIR = Path(__file__).resolve().parent.parent / "game" / "DATA"
+
+
+def resolve_data_dir(game_dir: Path | str | None = None) -> Path:
+    root = Path(game_dir) if game_dir else Path(os.environ["RH_GAME_DIR"]) if os.environ.get("RH_GAME_DIR") else Path(__file__).resolve().parent.parent / "game"
+    if (root / "robinhood.dic").is_file():
+        return root
+    if root.is_dir():
+        for name in ("DATA", "Data", "data"):
+            cand = root / name
+            if cand.is_dir():
+                return cand
+        for child in root.iterdir():
+            if child.is_dir() and child.name.lower() == "data":
+                return child
+    return root / "DATA"
+
+
+DATA_DIR = resolve_data_dir()
 
 
 class SpriteBank:
@@ -60,7 +80,7 @@ class SpriteBank:
 
     def decode(self, frame_id: int):
         """Return (width, height, rgba bytes) or None if the frame is not paletted."""
-        w, h, off, size, pal = self.frames[frame_id]
+        w, h, off, _size, pal = self.frames[frame_id]
         if pal == 0xFFFF:
             return None
         palette = self.palettes[pal]
@@ -85,6 +105,47 @@ class SpriteBank:
                     out[p : p + 4] = bytes(((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 255))
         return w, h, bytes(out)
 
+    def decode_565(self, frame_id: int):
+        """Return (width, height, raw little-endian u16 RGB565 bytes) with 0x07E0 normalized to 0x07C0.
+
+        Matches engine/src/formats/bank.rs::SpriteBank::decode_565 for paletted frames; returns None if raw.
+        """
+        w, h, off, _size, pal = self.frames[frame_id]
+        if pal == 0xFFFF:
+            return None
+        palette = self.palettes[pal]
+        stride = (w + 3) // 4
+        idx = struct.unpack_from(f"<{stride * h}H", self.bks, off)
+        norm = getattr(self, "_pal565", None)
+        if norm is None:
+            norm = {}
+            self._pal565 = norm
+        pal_norm = norm.get(pal)
+        if pal_norm is None:
+            pal_norm = tuple(KEY_TRANSPARENT if c == KEY_TRANSPARENT_ALT else c for c in palette)
+            norm[pal] = pal_norm
+        px = []
+        full = w // 4
+        tail = w % 4
+        for y in range(h):
+            base = y * stride
+            for sx in range(full):
+                p = idx[base + sx] * 4
+                px.extend(pal_norm[p : p + 4])
+            if tail:
+                p = idx[base + full] * 4
+                px.extend(pal_norm[p : p + tail])
+        return w, h, struct.pack(f"<{w * h}H", *px)
+
+    def source_crc(self, frame_id: int) -> int:
+        """CRC-32 over (u32 w, u32 h, u16 pixels), matching engine/src/hdcharacters.rs::source_crc."""
+        dec = self.decode_565(frame_id)
+        if dec is None:
+            raise ValueError(f"frame {frame_id} is not paletted")
+        w, h, raw = dec
+        crc = zlib.crc32(struct.pack("<II", w, h))
+        return zlib.crc32(raw, crc) & 0xFFFFFFFF
+
 
 def read_rhs(path: Path):
     """Parse a .rhs animation file -> list of objects.
@@ -93,7 +154,7 @@ def read_rhs(path: Path):
         char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 anchor_y
         group_count x { u16 frame_count; u16 unk (0 <= unk < frame_count; often frame_count-1);
                         u32 point_x; u32 point_y; u16 anim_id;
-                        frame_count x { u32 bank_frame; u16 duration; i16 extra (-10..15, meaning unknown);
+                        frame_count x { u32 bank_frame; u16 duration; i16 extra (-10..15, pixels moved at frame start; abs value used);
                                         u16 x; u16 y; u16 flags } }
     Frame x,y = top-left of the bank frame on the object's canvas (anchor (150,150) or (0,0)).
     """

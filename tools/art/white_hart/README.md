@@ -21,8 +21,8 @@ eye corners, nose and half-smile are separate shapes so they turn with
 the head. Check animation 134 from the front and both profiles at 2×
 after changing them. The face is about 12 pixels wide at 2× zoom and 24 at 4×.
 
-Run from the repository root with the game data and HD character cache in
-place. Use the art environment with NumPy, SciPy, Pillow and mathutils
+Run from the repository root with the game data in place (no HD character
+cache is required). Use the art environment with NumPy, SciPy, Pillow and mathutils
 (or bpy), plus a C++ compiler.
 
 ```bash
@@ -69,6 +69,18 @@ the flail in motion, and 172 and 174 for shield use. Keep the two columns
 of three checks aligned with the shield, orange at top left, with a
 continuous bright red rim. The flail uses the fitted grip and ball tracks.
 
+### Will Scarlet with MakeHuman
+
+Use `HERO=will_mh` in a fresh directory. The MakeHuman variant shares the
+young adult HM08 mesh with Robin. Will has his own jaw, cheek shading,
+copper curls, eyebrows and expression. The standing model has 258,126
+triangles. Its flail uses nine alternating links and a collared spike
+on each iron mount. The shield keeps the existing four-point devices,
+with a circular surround and double border.
+
+Build actions `0 3 6 10 54` for a preview of the head, flail and shield.
+The original `will` target remains available.
+
 ## Lady Marian
 
 Use a dedicated directory for Marian. Her fitted gown dimensions are
@@ -86,6 +98,15 @@ shoulders, 6 and 10 for the hair and cloak, 52 for the sword, 87 for the
 bow and 134 for the closed hood. The embroidery and rear locks follow
 the animated cloth surface. The long front locks follow the head and torso.
 
+### Lady Marian with MakeHuman
+
+Use `HERO=marian_mh` in a fresh directory. This variant uses a fitted
+HM08 head, swept hair and blue velvet with gold trim. The standing pose
+(`3_0`) has 203,294 triangles. The closed hood uses the existing rig.
+To reproduce the 928-frame preview, pass `0 3 6 10 52 87 134` after
+the output directory in the build command above. See `fit_marian_head.py`
+for the CC0 base mesh and targets used to generate `marian_head.npz`.
+
 ## Little John
 
 Use the fitted Little John rig and a dedicated output directory.
@@ -101,6 +122,14 @@ Animation 136 keeps the existing leaf pile. Check 0 with his arms crossed,
 3 for the shoulder slope and collar, and 6 and 10 for the sleeve rolls.
 The staff bindings follow the fitted endpoints in both carry and combat.
 The carried poses use the shared occlusion mask.
+
+### Little John with MakeHuman
+
+Use `HERO=john_mh` in a fresh directory. The standing model has 194,882
+triangles. The head uses Robin's HM08 mesh with a wider jaw, raised cheeks,
+swept copper curls and a forked beard. The neck, mantle, sleeves and staff
+use the existing Little John rig. Append `0 3 6 10` to the build command
+above to render the 44-pose preview.
 
 ## Friar Tuck
 
@@ -119,6 +148,14 @@ and 6 for knee clearance. The stowed mace angles back from the hip opposite
 the flask. Combat uses the fitted weapon endpoints. The closed disguise
 keeps the original rig's face inside the hood.
 
+### Friar Tuck with MakeHuman
+
+Use `HERO=tuck_mh` in a fresh directory. The standing pose has 177,420
+triangles. The open hood uses a fitted HM08 face with a chestnut tonsure.
+The closed disguise, habit, flask and mace retain the existing rig.
+Append `0 3 6 10 52` to the build command above for the 56-pose preview.
+See `fit_tuck_head.py` for the CC0 source mesh and facial targets.
+
 ## Stuteley
 
 Build with the hammer, rope and disguise poses from `tools/art/stuteley`.
@@ -133,6 +170,14 @@ The standing model has 38,572 triangles and the hammer grip brings it to 41,484.
 Check 3 for the clasp, 6 for the belt coil, 52 for the upright draw, 69 for the swing and
 240 for the binding loop. Animation 136 keeps the existing leaf pile.
 The standalone painting is in `review/folklore/white-hart-stuteley.png`.
+
+### Stuteley with MakeHuman
+
+Use `HERO=stuteley_mh` in a fresh directory. The standing model has
+174,160 triangles. The fitted face, receding hair and pointed beard use
+the existing neck and shoulder pose. Append `0 3 6 10 52 69 240` to the
+build command above for the 64-pose preview. See `fit_stuteley_head.py`
+for the MakeHuman CC0 mesh and targets.
 
 ## Merry Men bowman
 
@@ -150,6 +195,14 @@ Check 3 for the hood and cape, 6 for the quiver and 87–94 for the bow
 grip and nock. The carried poses use the shared occlusion mask.
 See `review/folklore/white-hart-bowman.png` and `review/folklore/bowman.mp4`.
 
+### Bowman with MakeHuman
+
+Use `HERO=bowman_mh` in a fresh directory. The standing pose has 173,952
+triangles. The model uses Robin's HM08 mesh with a shorter jaw, stubble
+and dark hair under the hood. The head sits over the shoulders at rest
+and follows the shaft during aiming. Append `0 3 6 10 87 88 89 90 91 92 93 94`
+to the build command for the 912-frame preview.
+
 ## Merry Men quarterstaff fighter
 
 The allied `MerryManStaff` actor shares the forester mesh and clothing
@@ -166,6 +219,10 @@ The standing model has 45,592 triangles. The 225 poses cover 3,600 frames.
 Check 3 for the guard, 6 for walking and 65 for the swing. Carried poses
 use the shared occlusion mask. See `review/folklore/white-hart-staff.png`
 and `review/folklore/staff.mp4`.
+
+Use `HERO=staff_mh` in a fresh directory for the 175,656-triangle variant
+with a grizzled beard and a fitted HM08 head based on Stuteley's mesh.
+Append `3 6` to preview standing and walking.
 
 ## North Star soldier
 
@@ -186,6 +243,10 @@ their 192 existing frames. In pose 36_1 the original frame boxes crop
 the lower leg in directions 5–11. Keep the original anchor when checking
 this pose. Check the silhouette at rest (3), on patrol (6)
 and while drawing the sword (53). See `review/folklore/white-hart-soldier.png`.
+
+Use `HERO=soldier_mh` in a fresh directory for the 167,140-triangle
+variant. The fitted face uses Robin's HM08 mesh beneath the existing
+helmet and mail coif. Append `3 6` to preview standing and walking.
 
 ## North Star archer
 
@@ -297,3 +358,166 @@ fits under `tools/art` take precedence.
 - Tuck uses `tuck/robe.npz`
 
 Keep these inputs and baked packs local. The engine can run without them.
+
+## North Star lancer
+
+The lancer uses Guard B00 (SDLN). The standing mesh has 38,884 triangles.
+The kettle hat has a rolled brass rim, and the mantle has a four-point clasp.
+The fist closes around the spear axis. Check 0_0 and 54_1 for the one-handed
+and two-handed grips. The lowered boot flexes on the ledge in 36_1.
+Action 158 and its aliases show the upper body and shaft above the parapet.
+
+A local Guard B fit is required at `$RH_FIT_DIR/guard_b/poses.npz` or in
+the default fitting cache. Run from the repository root.
+
+```bash
+D="$HOME/.cache/robinhood-rs/remake/hart-lancer"
+HERO=lancer PYTHON="$HOME/.cache/robinhood-rs/remake/blender/bin/python" JOBS=10 \
+    bash tools/art/white_hart/build.sh "$D"
+```
+
+## North Star officer
+
+The regular blue officer uses the game's spelling `Officier B00`. The
+cloaked officers have a different rig. The standing mesh has 62,550
+triangles, including the eyelids, brow ridges and contoured ears. The
+game uses 4× baked frames. Compare 0_0 with arms folded, 3_0 standing
+guard and 54_1 with sword drawn. The local fit is `officer_b/poses.npz`
+under RH_FIT_DIR or the default fitting cache.
+
+```bash
+D="$HOME/.cache/robinhood-rs/remake/hart-officer"
+HERO=officer PYTHON="$HOME/.cache/robinhood-rs/remake/blender/bin/python" JOBS=10 \
+    bash tools/art/white_hart/build.sh "$D"
+```
+
+For the officer's neck, check the local coordinates of the head centre
+relative to the chest in the collar frame. They should stay at 0 across,
+0.42 forward and 8.44 up. Inspect actions 44, 48 and 49 together. A small
+fixed chin tuck through the fall and recovery prevents the face flipping
+as the torso rotates past horizontal. The idle turn remains independent.
+
+### MakeHuman officer head
+
+Use `HERO=officer_mh` with a fresh output directory and the same blue
+officer fit. Pass `0 3 6 44 48 49` after the directory to sample idle,
+walk, knockdown and recovery. All four cloaked uniforms use the same MakeHuman
+head by default. The `officer` target retains the original blue officer head.
+
+The shared `officer_head.npz` uses MakeHuman's CC0 HM08 mesh and core
+targets. See `fit_officer_head.py` for the pinned source and rebuild steps.
+The eye and brow geometry follows the face lift in `human_head.py`.
+
+## North Star cloaked officer
+
+Use a separate build directory for each uniform. All four use the same
+cloth fit and animation timing.
+
+| HERO | Character bank | Cloak |
+| --- | --- | --- |
+| `cloaked` | Officer02 | Amber |
+| `cloaked_red` | Officer03 | Crimson |
+| `cloaked_black` | Officer04 | Black |
+| `cloaked_green` | Officer05 | Forest green |
+
+The model shares the Officier B00
+face, collar frame and sword tracks. A 9 by 11 grid of fitted points
+drives the cloak. The lining, fur and oak border use coordinates fixed
+to the fabric. The arms-crossed model has 74,210 triangles.
+
+The local `officer/poses.npz` fit includes cloth positions and differs
+from the regular officer's `officer_b/poses.npz`. Set RH_FIT_DIR to
+the parent of the officer directory or use the default fitting cache.
+The launcher can use the existing fit. A fresh checkout does not
+generate it yet.
+
+```bash
+D="$HOME/.cache/robinhood-rs/remake/hart-cloaked"
+HERO=cloaked PYTHON="$HOME/.cache/robinhood-rs/remake/blender/bin/python" JOBS=10 \
+    bash tools/art/white_hart/build.sh "$D"
+```
+
+Inspect 0_0 from the rear for the embroidered hem, 54_1 for sword-arm
+clearance and 44 through 49 for the collar during falls and recovery.
+Each uniform replaces 5,152 frames. The 192 frames for carry and tumble
+actions 118–121, 127 and 178–179 keep their existing art.
+
+## MakeHuman Robin study
+
+Use a fresh directory for the partial pack. The normal `robin` build stays
+independent of this experiment.
+
+```bash
+D=$(mktemp -d)
+HERO=robin_mh JOBS=8 PYTHON="$HOME/.cache/robinhood-rs/remake/blender/bin/python" \
+    bash tools/art/white_hart/build.sh "$D" 3 6 10 134
+```
+
+This sample covers idle, walking and running in 16 directions.
+For the full clean-shaven installation omit the action numbers and set
+`ROBIN_BEARD=clean DROP=118,119,120,121,178,179` to retain the installed
+carried frames and their masks. Use
+`RH_PEOPLE_DIR` to point the engine at a private preview directory.
+The standing pose 134_0 has 583,084 triangles. The head uses two
+subdivision passes on MakeHuman HM08. See `fit_robin_head.py` for the
+source revision, target weights and mesh preparation. The final expression,
+eyes, brows and swept hair are in `robin_mh.py`. The extended brim uses
+the detailed costume from `robin_10x/sculpt.py`.
+
+### Walk cycles
+
+The MakeHuman and cloaked officer builds smooth action 6 during staging.
+The staff fighter has its own grip-aware sampler. For the other rigs,
+`gait.py` groups walk poses by their sprite IDs in all 16 directions,
+including transitions that reference the same images. It fits joint positions
+over the loop while penalizing acceleration on the original timeline. Held
+frames therefore keep their original duration. The game still uses the same
+sprite count and clock.
+
+To check an existing staged build with the art Python environment, run
+`python tools/art/white_hart/check_gait.py BUILD_DIR` from the repository
+root. Use a build staged with the new sampler, and the same `CHARACTER`
+environment value as the build for alternate uniforms. For the staff fighter,
+use its dedicated `staff_stride.py` instead.
+
+Use `model.joints(z, '6_0')` for an actual game pose. For a continuous
+preview use `model.joints.sample(z, phase)` with the phase in turns,
+e.g. `i / 60` for 60 samples. Preview samples follow a periodic curve and
+are independent of the bank's holds. Use a fresh directory when rebuilding
+to avoid mixing old transition images with new walk poses.
+
+## Gold mounted knight
+
+The gold horse and rider share one sprite in Knight02. Run these commands
+from the project root with the art Python environment and a local game copy.
+
+```sh
+D=$(mktemp -d)
+JOBS=8 OPENBLAS_NUM_THREADS=1 python tools/art/white_hart/mounted_pack.py "$D"
+```
+
+Check the packing report for 4,352 frames, zero missing frames and zero
+body pixels cut. Run `python tools/art/install.py "$D"` to merge the pack
+with the other installed characters. Knight01 and Knight03 keep their
+existing designs.
+
+For a separate three-angle walk preview, run
+`python tools/art/white_hart/mounted_review.py PREVIEW_DIR` and play
+the numbered PNGs at 60 fps. The game uses its own frame durations.
+The pack samples 272 poses in 16 directions. Actions that share a sprite
+also share its pose, including held frames and reversed transitions.
+
+## Sheriff preview
+
+The court costume uses a local fit at `$RH_FIT_DIR/sheriff/poses.npz`.
+The standing and walking actions are ready for review. To render them
+without changing the installed character, run from the repository root
+with the art Python environment active.
+
+```sh
+D=$(mktemp -d)
+HERO=sheriff_mh PYTHON=python bash tools/art/white_hart/build.sh "$D" 0 6
+```
+
+The Sheriff uses the shared MakeHuman officer head with a new hair and
+beard sculpt. The robe and mantle follow the fitted body and legs.

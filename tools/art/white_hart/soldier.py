@@ -71,7 +71,14 @@ def heraldry(m,J):
     m.tube('shedge',[point(x,arch(x)-.36) for x in np.linspace(-8.4,8.4,24)],.48,12,up=n)
 
 
-def build(J):
+def original_face(m,c,x,f,z):
+    for sign in (-1,1):
+        for h,w in ((-1.47,1.18),(.29,1.55)):
+            m.tube('hair',[c+f*(3.69-.57*t*t)+x*sign*(.12+w*t)+z*(h+(.3 if h>0 else -.54)*t)
+                           for t in np.linspace(0,1,5)],[.15,.26,.24,.17,.06],12,up=f)
+
+
+def build(J,mesh_type=Guard,face=None):
     J = J.copy()
     shoulder = (J['shL']+J['shR'])/2
     offset = .055*(shoulder-J['hd'])
@@ -81,20 +88,21 @@ def build(J):
     up = unit(shoulder-(J['hiL']+J['hiR'])/2)
     forward = J['hf']-J['hd']
     J['hf'] = J['hf'] + .24*max(0,up[2])*np.linalg.norm(forward)*up
-    m = fitted(J,Guard,width=.89,detail=3,stripes=(4,5,6))
+    m = fitted(J,mesh_type,width=.89,detail=3,stripes=(4,5,6))
     c = J['hd']
     f = unit(J['hf']-c)
     x = unit(np.cross(f,J['hu']-c))
     z = np.cross(x,f)
-    for sign in (-1,1):
-        for h,w in ((-1.47,1.18),(.29,1.55)):
-            m.tube('hair',[c+f*(3.69-.57*t*t)+x*sign*(.12+w*t)+z*(h+(.3 if h>0 else -.54)*t)
-                           for t in np.linspace(0,1,5)],[.15,.26,.24,.17,.06],12,up=f)
+    if face is None:
+        original_face(m,c,x,f,z)
     if 'shC' in J:
         heraldry(m,J)
         # Scale the entire assembly around the grip, including trim and straps.
         start = next(i for face,mat in zip(m.f,m.m) if mat=='shield' for i in face)
         m.v[start:] = list(J['shC'] + .87*(np.asarray(m.v[start:])-J['shC']))
+    # Add the fitted portrait only after resizing the shield and its straps.
+    if face is not None:
+        face(m,c,x,f,z)
     return m
 
 

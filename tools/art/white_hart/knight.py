@@ -60,7 +60,7 @@ class Knight(Mesh):
                     self.oval('brass',p,(x,y,z),(.13,.13,.14),8,3)
 
 
-def build(J):
+def build(J,mesh_type=Knight):
     J = J.copy()
     sh = J['chest']
     z = unit(sh-J['pelvis'])
@@ -69,7 +69,7 @@ def build(J):
     offset = (sh+z*7.45+y*.67-J['head'])*upright
     J['head'] = J['head']+offset
     J['hdu'] = J.get('hdu',J['head']-offset+z*10)+offset
-    m = fitted(J,Knight)
+    m = fitted(J,mesh_type)
     m.helmet()
     # Four rays of the embroidered star meet on the breast.
     m.line=.06

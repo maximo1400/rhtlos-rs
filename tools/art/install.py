@@ -1,6 +1,15 @@
 """install.py FOLDER: puts FOLDER/pack/Characters into the game's folder; a file two characters share keeps the other's frames."""
-import sys,struct;from pathlib import Path
-S=Path(sys.argv[1])/'pack/Characters';T=Path.home()/'.local/share/robinhood-rs/remade/Characters';new=shared=0
+import os,sys,struct;from pathlib import Path
+def _people_dir():
+    if os.environ.get('RH_PEOPLE_DIR'):return Path(os.environ['RH_PEOPLE_DIR'])
+    if sys.platform=='darwin':
+        base=Path(os.environ['XDG_DATA_HOME']) if os.environ.get('XDG_DATA_HOME') else Path.home()/'Library/Application Support'
+    elif sys.platform=='win32':
+        base=Path(os.environ.get('LOCALAPPDATA') or os.environ.get('APPDATA') or Path.home())
+    else:
+        base=Path(os.environ['XDG_DATA_HOME']) if os.environ.get('XDG_DATA_HOME') else Path.home()/'.local/share'
+    return base/'robinhood-rs/remade'
+S=Path(sys.argv[1])/'pack/Characters';T=_people_dir()/'Characters';T.mkdir(parents=True,exist_ok=True);new=shared=0
 for p in sorted(S.glob('*.rhc')):
     a=p.read_bytes();q=T/p.name;b=q.read_bytes() if q.exists() else None;out=bytearray(b'RHCHAR01'+bytes(2048));n=0
     for j in range(128):

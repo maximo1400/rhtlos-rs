@@ -31,7 +31,7 @@ def rolled_sleeve(m, sh, el, wr):
     m.line = .55
 
 
-def portrait(m, J, sc, bz, H, nk, cx, cy):
+def portrait(m, J, sc, bz, H, nk, cx, cy, draw_head=None):
     h = J['head']
     f, z = unit(J['hdf']-h), unit(J['hdu']-h)
     x = unit(np.cross(f, z))
@@ -61,6 +61,8 @@ def portrait(m, J, sc, bz, H, nk, cx, cy):
         (sc-bz*3.6+cy*1.2,4.4,4.4), (sc-bz*1.45+cy*.85,3.95,4.0),
         (sc+cy*.65,3.2,3.22), (sc+bz*2+cy*.35,2.35,2.4),
         (at(0,-.6,-3.3),2.09,2.25), (at(0,-.5,-1),2.13,2.25)]],32)
+    if draw_head is not None:
+        return draw_head(m, axes, at)
     m.oval('complexion', at(0,0,0), axes, (2.64,3.04,3.67), 32, 16)
     m.oval('hair', at(0,-1.38,.7), axes, (3.05,2.55,3.77), 32, 12)
     m.oval('beard', at(0,1.52,-3.53), axes, (3.13,2.31,2.48), 32, 12)
@@ -102,10 +104,10 @@ def portrait(m, J, sc, bz, H, nk, cx, cy):
              [.16,.76,.94,.67,.09])
 
 
-def build(J):
+def build(J, sculpt=portrait):
     if 'clk' in J:
         return cloak(J)
-    m = body(J, Woodsman, portrait, rolled_sleeve)
+    m = body(J, Woodsman, sculpt, rolled_sleeve)
     if 'bow0' in J:
         m.line = .1
         for a, b in ((J['bow0'], J['bow2']), (J['bow2'], J['bow0'])):

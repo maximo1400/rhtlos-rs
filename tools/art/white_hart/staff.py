@@ -56,6 +56,9 @@ class StaffFighter(Bowman):
             self.tube('iron',[end+d*t for t in (-.12,.15,2.52,2.77)],[.89,1.07,1.05,.95],20)
             self.tube('brass',[end+d*2.59,end+d*3.04],1.09,16)
         super().portrait(j,at,z)
+        self.draw_beard(j,z)
+
+    def draw_beard(self,j,z):
         f = unit(j['face'])
         r = unit(np.cross(f,z))
         up = np.cross(r,f)

@@ -14,7 +14,7 @@ class Scarlet(Mesh):
                 self.oval('gold',pt(sign*x,y,-.22),(right,down,-inward),(.42,.42,.28),6,3)
 
 
-def head(m,j,x,y,z):
+def head(m,j,x,y,z,portrait=None):
     chest = j['chest']
     up = unit(z + np.array([0,0,.8])) if z[2] > .3 else z
     if not j['special'][2]:
@@ -40,22 +40,25 @@ def head(m,j,x,y,z):
              for t,w,d in [(0,3.15,3.25),(.16,2.65,2.86),(.34,2.19,2.26),
                            (.6,1.92,1.86),(.8,1.86,1.91),(1,2.1,2.18)]]
     m.loft('throat',rings,14,dark=lambda t,a:.44*t*t)
-    start = len(m.v)
-    sculpt_face(m)
-    # Narrow lower jaw and a shorter, swept crop.
-    for i in range(start,len(m.v)):
-        v = m.v[i]-center
-        m.v[i] -= side*v.dot(side)*.13*np.clip(-v.dot(up)/4,0,1)
-    m.oval('hair',center+up*2.04,(side,front,up),(3.54,3.87,2.69),18,8)
-    for i in range(11):
-        a = tau*i/11
-        out = side*cos(a)+front*sin(a)
-        h = 1.15*sin(3*a+.5)
-        points = [center+up*4.05+out*.8,center+up*(3.9+.42*h)+out*2.26,
-                  center+up*(2.64+h*.58)+out*3.5-side*.65,
-                  center+up*(1.74+h*.56)+out*3.78-side*1.07]
-        m.tube('lock' if i%3 else 'hair',curve(points,3),
-               [.55,.76,.89,.98,.95,.86,.65,.47,.29,.04],8)
+    if portrait:
+        portrait(m)
+    else:
+        start = len(m.v)
+        sculpt_face(m)
+        # Narrow lower jaw and a shorter, swept crop.
+        for i in range(start,len(m.v)):
+            v = m.v[i]-center
+            m.v[i] -= side*v.dot(side)*.13*np.clip(-v.dot(up)/4,0,1)
+        m.oval('hair',center+up*2.04,(side,front,up),(3.54,3.87,2.69),18,8)
+        for i in range(11):
+            a = tau*i/11
+            out = side*cos(a)+front*sin(a)
+            h = 1.15*sin(3*a+.5)
+            points = [center+up*4.05+out*.8,center+up*(3.9+.42*h)+out*2.26,
+                      center+up*(2.64+h*.58)+out*3.5-side*.65,
+                      center+up*(1.74+h*.56)+out*3.78-side*1.07]
+            m.tube('lock' if i%3 else 'hair',curve(points,3),
+                   [.55,.76,.89,.98,.95,.86,.65,.47,.29,.04],8)
     for sign in (-1,1):
         def at(a,b,c):
             return chest+x*sign*a+y*b+z*c
@@ -109,10 +112,10 @@ def flail(m,j):
     m.tube('spike',[ball+axis*2,ball+axis*4],[.86,.04],8)
 
 
-def build(j):
+def build(j, portrait=None, mesh=Scarlet, weapon=flail):
     if j['special'][1]:
         return rig(j)
-    m = rig(j,Scarlet)
+    m = rig(j,mesh)
     # Keep the fitted grip, handle and shield, replacing the old head and chain.
     keep = [(f,mat) for f,mat in zip(m.f,m.m)
             if not m.at['head'] <= f[0] < m.at['rest']
@@ -123,7 +126,7 @@ def build(j):
     y = unit(np.cross(z,j['shR']-j['shL']))
     x = np.cross(y,z)
     m.line = .18
-    head(m,j,x,y,z)
+    head(m,j,x,y,z,portrait)
     sleeves(m,j,x,y,z)
     for arm in ('L','R'):
         elbow,wrist = j['el'+arm],j['wr'+arm]
@@ -133,7 +136,7 @@ def build(j):
         for t in (.48,.84):
             m.oval('gold',lerp(elbow,wrist,t)+1.79*y,(x,y,z),(.33,.29,.31),6,3)
     if 'flail' in m.at:
-        flail(m,j)
+        weapon(m,j)
     return m
 
 

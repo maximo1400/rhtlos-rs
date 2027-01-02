@@ -110,20 +110,18 @@ class Bowman(Mesh):
         self.line = .08
         self.tube('throat',[at(0,0,0),at(0,.76,2.45),p(0,.4,-2),p(0,.4,0)],
                   [2.95,2.35,1.99,2.1],28)
-        self.oval('complexion',p(0,.5,0),ax,(2.81,3.2,3.74),44,24)
-        self.oval('stubble',p(0,1.44,-1.96),ax,(2.29,2.39,2.08),28,12)
+        self.draw_face(p,ax)
+        self.draw_hood(p,ax)
+
+    def draw_hood(self,p,ax):
+        r,f,_ = ax
         # A rounded hood with an open face, cut back beneath the chin.
         shell=[]
         for i in range(25):
             a = -1.47+3*i/24
             shell.append((p(0,-.85,4.55*sin(a)),r*3.91*cos(a),f*3.68*cos(a)))
         self.loft('hood',shell,80,shape=lambda i,a:1+.035*cos(7*a+.14*i))
-        # Dark curls under the forward edge of the hood.
-        for i in range(7):
-            a = (i-3)*.53
-            self.tube('hair',[p(a-.62,2.19,2.92),p(a,2.73,2.37),
-                       p(a+.42,3.11-.13*a*a,1.99),p(a+.36,3.26-.14*a*a,1.39+.21*sin(i))],
-                      [.21,.46,.36,.04],16)
+        self.draw_fringe(p)
         for s in (-1,1):
             self.tube('hood',[p(s*w,b,h) for w,b,h in
                 [(0,2.54,3.81),(1.7,2.37,3.38),(3,1.8,2.36),(3.44,.96,.64),
@@ -137,6 +135,20 @@ class Bowman(Mesh):
                 self.tube('hair',[p(s*2.48,1.8,.76-i*.59),p(s*2.88,1.67,-.36-i*.59),
                           p(s*2.65,1.41,-1-i*.59),p(s*3.1,.97,-1.32-i*.59)],
                           [.36,.47,.31,.045],12)
+
+    def draw_fringe(self,p):
+        # Dark curls under the forward edge of the hood.
+        for i in range(7):
+            a = (i-3)*.53
+            self.tube('hair',[p(a-.62,2.19,2.92),p(a,2.73,2.37),
+                       p(a+.42,3.11-.13*a*a,1.99),p(a+.36,3.26-.14*a*a,1.39+.21*sin(i))],
+                      [.21,.46,.36,.04],16)
+
+    def draw_face(self,p,ax):
+        r,f,_ = ax
+        self.oval('complexion',p(0,.5,0),ax,(2.81,3.2,3.74),44,24)
+        self.oval('stubble',p(0,1.44,-1.96),ax,(2.29,2.39,2.08),28,12)
+        for s in (-1,1):
             self.oval('cheek',p(s*1.54,2.89,-.81),ax,(.86,.59,.7),16,8)
             self.oval('sclera',p(s*1.16,3.46,.13),ax,(.59,.2,.26),16,8)
             self.oval('eye',p(s*1.09,3.63,.13),ax,(.24,.13,.24),12,6)

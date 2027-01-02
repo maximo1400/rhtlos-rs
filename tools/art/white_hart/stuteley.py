@@ -6,6 +6,19 @@ from base_stuteley import Mesh, build as fitted, joints as fitted_joints, lerp, 
 
 def joints(z,key):
     j = fitted_joints(z,key)
+    # Several actions share the same kneel. The fitted rear boot sometimes
+    # folds up toward the knee instead of resting on the toe.
+    knee,ankle,toe = j['knR'],j['anR'],j['toR']
+    if knee[2] < 8 and ankle[2] < 5 and knee[1]-ankle[1] > 8 and toe[2] > ankle[2]+1:
+        up = np.array([0.,0.,1.])
+        back = unit((ankle-knee)*[1,1,0])
+        # Set the lowest point of the rounded toe on the ground.
+        tilt = .32
+        height = 8.15*cos(tilt)-(.86-.28*1.21)*sin(tilt)
+        rise = height-knee[2]
+        reach = np.sqrt(np.dot(ankle-knee,ankle-knee)-rise*rise)
+        j['anR'] = knee + reach*back + rise*up
+        j['toR'] = j['anR'] + np.linalg.norm(toe-ankle)*(sin(tilt)*back-cos(tilt)*up)
     if key.startswith('3_'):
         # Relax the standing pose, keeping the left hand in front of the pouch.
         side = unit(j['shR']-j['shL'])
@@ -152,6 +165,10 @@ class Outlaw(Mesh):
         self.line = .09
         self.tube('throat',[c-up*1.7,c,lerp(c,at(0,0,-1),.55),at(0,0,-1)],[3.56,2.94,2.14,2],28)
         self.ref = (z,x)
+        self.draw_head(ax,at)
+
+    def draw_head(self,ax,at):
+        x,f,z = ax
         self.oval('complexion',at(0,0,.17),ax,(2.93,3.31,4.05),48,20)
         self.oval('complexion',at(0,1,-1.93),ax,(2.44,2.49,2.03),40,14)
         self.oval('beard',at(0,2.09,-3.29),ax,(1.64,1.36,1.44),24,10)

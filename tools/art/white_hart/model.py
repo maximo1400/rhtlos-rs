@@ -2,6 +2,9 @@
 from base_robin import body, joints, unit, lerp, curve, tau, sin, cos, FACES, fine
 import numpy as np
 
+# The cap and feather can extend above the original frame. Carried poses keep their masks.
+allow_margin = True
+
 # This build uses a private copy of the rig. Round the shoulder and sleeve
 # silhouette, leaving the flatter facets on the boots and belt.
 FACES.update(mantle=10, hat=9, tunic=10, skirt=10, hose=8, hand=6)

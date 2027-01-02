@@ -52,26 +52,8 @@ class Velvet(Mesh):
                 self.tube('lock',wave-self.front*r[:,None]*.96,r*.15,4,self.side)
 
 
-def portrait(m,j,x,y,z):
-    m.closed = 'shut' in j
-    m.spine = z
-    if m.closed:
-        return hood(m,j,x,y,z)
-    o = j['head']
-    f = unit(j['hdf']-o)
-    side = unit(np.cross(f,j['hdu']-o))
-    u = np.cross(side,f)
-    o = o + u*.88 + f*.45
-    axes = side,f,u
-    m.crown, m.nape = o-f*2.6+u*1.82, o-f*3.18-u*1.71
-    m.side, m.front = side, f
-    def at(a,b,c):
-        return o + a*side + b*f + c*u
-
-    neck = j['neck']
-    chest = j['chest']
-    m.tube('skin',[chest+y*.6,neck+y*.55,at(0,-.28,-1.82)],
-           [(1.93,1.72),(1.37,1.36),(1.38,1.33)],10,y)
+def original_head(m,axes,at,chest,neck,x,y,z):
+    side,f,u=axes
     # Heart-shaped face with high cheeks, a fine chin and arched brows.
     rows = [(2.8,1.73,1.94,.24),(1.56,2.53,2.63,.38),(.45,2.6,2.69,.5),
             (-.27,2.52,2.51,.55),(-.91,2.56,2.61,.62),(-1.97,2.12,2.42,.77),
@@ -102,6 +84,30 @@ def portrait(m,j,x,y,z):
             widths = np.interp(np.arange(len(wave)),np.arange(8)*3,[.72,1.26,1.1,.83,1,1.3,1.07,.06])
             m.tube('hair',wave,widths,8,side)
             m.tube('lock',wave+(side*q*.65+f*.73)*widths[:,None],widths*.17,4,side)
+
+
+def portrait(m,j,x,y,z,draw_head=original_head):
+    m.closed = 'shut' in j
+    m.spine = z
+    if m.closed:
+        return hood(m,j,x,y,z)
+    o = j['head']
+    f = unit(j['hdf']-o)
+    side = unit(np.cross(f,j['hdu']-o))
+    u = np.cross(side,f)
+    o = o + u*.88 + f*.45
+    axes = side,f,u
+    m.crown, m.nape = o-f*2.6+u*1.82, o-f*3.18-u*1.71
+    m.side, m.front = side, f
+    def at(a,b,c):
+        return o + a*side + b*f + c*u
+
+    neck = j['neck']
+    chest = j['chest']
+    m.tube('skin',[chest+y*.6,neck+y*.55,at(0,-.28,-1.82)],
+           [(1.93,1.72),(1.37,1.36),(1.38,1.33)],10,y)
+    draw_head(m,axes,at,chest,neck,x,y,z)
+    for q in (-1,1):
         sh,el,wr = [j[a+('R' if q>0 else 'L')] for a in ('sh','el','wr')]
         arm = unit(el-sh)
         m.tube('linen',[sh-x*q*.86,sh,sh+arm*1.23,lerp(sh,el,.55),el,lerp(el,wr,.2)],

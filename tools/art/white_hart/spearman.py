@@ -69,7 +69,7 @@ class Watch(Mesh):
         self.tube('trim',[socket+axis*.4,socket+axis*.88],.82,10,up=w)
 
 
-def build(J):
+def build(J,mesh_type=Watch):
     J = J.copy()
     sh = (J['shR']+J['shL'])/2
     hip = (J['hiR']+J['hiL'])/2
@@ -85,7 +85,7 @@ def build(J):
     gaze = unit(.38*forward+.62*y+.12*z)
     J['hdf'] = J['head']+10*unit(lerp(forward,gaze,upright))
     J['hdu'] = J['head']+10*unit(lerp(unit(J['hdu']-J['head']),z,upright*.92))
-    m = body(J,Watch)
+    m = body(J,mesh_type)
     m.line = .12
     c,r,f,u = m.head_frame
     for sign in (-1,1):

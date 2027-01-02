@@ -20,7 +20,6 @@ PAD = 8 if S == 4 and getattr(model, 'allow_margin', False) else 0
 OUT=os.getenv('OUT','out3' if (D/'out3').exists() else 'out2')
 DROP=set(map(int,filter(None,os.getenv('DROP','').split(','))))   # movements left to the original
 CARRIED=set(map(int,sys.argv[2].split(','))) if len(sys.argv)>2 else {118,119,120,121,178,179}
-REAL=Path.home()/'.local/share/robinhood-rs/hd/Characters'   # read only: checksums of the original frames
 z=dict(np.load(D/'poses.npz'));cam=z['cam'];s35=sin(radians(35))
 def shade(v,f,d,U,pad):
     far=300/(300-np.clip(v[:,2],0,150));x,y=v[:,0]*far,v[:,1]*far;t=-d*tau/16;X=(55+pad+cam[1]+x*cos(t)-y*sin(t))*S;Y=(85+pad+cam[2]-(x*sin(t)+y*cos(t))*s35)*S
@@ -80,8 +79,8 @@ for l in lost:ov.setdefault(l[2:4],[]).append(l[1])
 M=D/'pack/Characters';M.mkdir(parents=True,exist_ok=True);[p.unlink() for p in M.glob('*.rhc')];by={};size=0
 for i in new_:by.setdefault(i//128,[]).append(i)
 for g,I in by.items():
-    real=(REAL/f'{g:05}.rhc').read_bytes();b=bytearray(b'RHCHAR01'+bytes(16*128))
+    b=bytearray(b'RHCHAR01'+bytes(16*128))
     for i in I:
-        src=struct.unpack_from('<4I',real,8+16*(i%128));assert src[3],i;tag,c=new_[i];struct.pack_into('<4I',b,8+16*(i%128),src[0],tag,len(b),len(c));b+=c
+        crc=B.source_crc(i);tag,c=new_[i];struct.pack_into('<4I',b,8+16*(i%128),crc,tag,len(b),len(c));b+=c
     (M/f'{g:05}.rhc').write_bytes(b);size+=len(b)
 print(len(new_),'packed in',len(by),'files',min(by),max(by),size>>10,'KB')

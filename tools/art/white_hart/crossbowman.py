@@ -39,7 +39,7 @@ class Heavy(Mesh):
         super().loft(mat,rings,max(32,sides*5),**kw)
 
 
-def build(J):
+def build(J,mesh_type=Heavy,portrait=None):
     J = J.copy()
     sh = (J['shL']+J['shR'])/2
     z = unit(sh-(J['hiL']+J['hiR'])/2)
@@ -48,11 +48,12 @@ def build(J):
     # A constant collar-to-skull offset for upright and kneeling poses.
     # Low, prone poses retain their original contact with the ground.
     upright = np.clip((z[2]-.36)/.35,0.,1.)
-    head = sh+z*7.64+y*2.18
+    # The fitted portrait projects farther out of the coif than the old face.
+    head = sh+z*7.64+y*(1.1 if portrait is not None else 2.18)
     J['head'] = lerp(J['head'],head,upright)
     for s in 'LR':
         J['sh'+s] = lerp(sh,J['sh'+s],.93)-z*.48
-    m = fitted(J,Heavy)
+    m = fitted(J,mesh_type)
     # Tighten the scale of the wrapped mail links on the skirt and chest.
     for i in m.uv:
         a,b,h = m.t[i]
@@ -64,16 +65,19 @@ def build(J):
     for i in range(14):
         a = tau*i/14
         m.oval('brass',at(3.25*cos(a),3.58*sin(a)-.1,.12),(r,f,u),(.16,.16,.16),8,4)
-    m.loft('beard',[(at(0,b,h),r*w,f*d) for h,b,w,d in
-                    [(-4.32,1.43,.85,.93),(-3.7,1.4,1.85,1.88),
-                     (-2.7,1.18,2.15,2.14),(-1.78,.84,2.29,2.12)]],24)
-    for sign in (-1,1):
-        m.tube('beard',[at(sign*a,b,h) for a,b,h in
-                         [(0,3.27,-1.46),(.77,3.3,-1.67),(1.62,2.66,-2.28)]],
-               [.16,.37,.27],10,up=f)
-        m.tube('beard',[at(sign*a,b,h) for a,b,h in
-                         [(.24,3.31,-.22),(1,3.16,-.02),(1.7,2.6,-.04)]],
-               [.11,.2,.09],8,up=f)
+    if portrait is not None:
+        portrait(m,c,r,f,u)
+    else:
+        m.loft('beard',[(at(0,b,h),r*w,f*d) for h,b,w,d in
+                        [(-4.32,1.43,.85,.93),(-3.7,1.4,1.85,1.88),
+                         (-2.7,1.18,2.15,2.14),(-1.78,.84,2.29,2.12)]],24)
+        for sign in (-1,1):
+            m.tube('beard',[at(sign*a,b,h) for a,b,h in
+                             [(0,3.27,-1.46),(.77,3.3,-1.67),(1.62,2.66,-2.28)]],
+                   [.16,.37,.27],10,up=f)
+            m.tube('beard',[at(sign*a,b,h) for a,b,h in
+                             [(.24,3.31,-.22),(1,3.16,-.02),(1.7,2.6,-.04)]],
+                   [.11,.2,.09],8,up=f)
     # Follow the deformed edge so the piping stays on the shoulder folds.
     edge = next(face[0] for face,mat in zip(m.f,m.m) if mat=='mantle')
     m.tube('trim',m.v[edge:edge+32]+[m.v[edge]],.22,8,up=z)

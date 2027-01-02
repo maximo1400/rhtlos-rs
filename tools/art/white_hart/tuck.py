@@ -108,7 +108,7 @@ def fit_habit(m, J):
         m.v[i] = p
 
 
-def portrait(m,J):
+def portrait(m,J,draw_head=None):
     at, _, rc = body(J)
     X,Y,Z = rc.T
     m.m = ['robe' if mat == 'panel' else mat for mat in m.m]
@@ -124,6 +124,16 @@ def portrait(m,J):
     fit_habit(m, J)
     flask(m,J)
     h = J['head']
+    if draw_head is not None:
+        # Lift along the chest axis so turning the head cannot swing the neck.
+        h = h + 1.14*Z
+        collar = {i for face,mat in zip(m.f,m.m)
+                  if mat in ('mantle','hood','edging','lining','habit','robe','dark')
+                  for i in face}
+        for i in collar:
+            v = m.v[i]-J['chest']
+            weight = np.clip((v@Z+1.5)/4,0,1)*np.clip((8-abs(v@X))/4,0,1)
+            m.v[i] -= Z*weight*(.42+.52*np.clip((v@Y+1)/4,0,1))
     f,u = unit(J['hdf']-h),unit(J['hdu']-h)
     x = unit(np.cross(f,u))
     u = np.cross(x,f)
@@ -136,6 +146,14 @@ def portrait(m,J):
         m.tube(mat,curve([at_head(*p) for p in pts],4),curve(r,4),10)
     m.ref = (u,x)
     m.line = .11
+    if draw_head is not None:
+        m.line = .042
+        m.loft('throat',[(at(0,-1.5,31.5),X*2.74,Y*2.53),
+                         (at(0,-1.28,34.6),X*2.58,Y*2.79),
+                         (at_head(0,-.46,-4.92),x*2.32,f*2.32),
+                         (at_head(0,-.46,-3.65),x*2.09,f*2.09),
+                         (at_head(0,-.36,-1.6),x*2.24,f*2.15)],32)
+        return draw_head(m,ax,at_head)
     m.loft('throat',[(at(0,-1,33.1),X*4.8,Y*5.8),(at(0,-1,35),X*3.55,Y*4.5),
                      (at_head(0,0,-2.7),x*2.75,f*2.8),(h,x*2.55,f*2.5)],28)
     cheeks = [(-4.15,1,1.62,1.96),(-3.58,.77,3.1,3.07),(-2.08,.4,3.47,3.58),

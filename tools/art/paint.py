@@ -67,8 +67,11 @@ def tones(key,pad=0,dirs=range(16)):
             k-=sh*.8
         # crevices: how far a pixel lies behind what surrounds it
         Z=np.zeros(W*W,'f');Z[ins]=dep[ins];Z=Z.reshape(W,W)[y0:y1,x0:x1];A=(fc>=0).reshape(W,W)[y0:y1,x0:x1];af=A.astype('f');occ=0
-        for s,g in ((1.*Q,.16),(2.6*Q,.075)):occ=occ+g*np.clip(blur(Z*af,s)/np.maximum(blur(af,s),1e-3)-Z,0,5)
-        jump=np.clip((maximum_filter(np.where(A,Z,-1e4),2*int(.65*Q)+1)-Z-2.2)/2,0,1)   # something nearer right beside: its dark edge
+        if hasattr(colors, 'contact_shade'):
+            occ,jump=colors.contact_shade(Z,A,Q)
+        else:
+            for s,g in ((1.*Q,.16),(2.6*Q,.075)):occ=occ+g*np.clip(blur(Z*af,s)/np.maximum(blur(af,s),1e-3)-Z,0,5)
+            jump=np.clip((maximum_filter(np.where(A,Z,-1e4),2*int(.65*Q)+1)-Z-2.2)/2,0,1)   # something nearer right beside: its dark edge
         I=np.zeros(A.shape,'f');I[yy-y0,xx-x0]=k;TT=np.full(A.shape,-1);TT[yy-y0,xx-x0]=t
         rim=np.clip(1.15-edt(np.pad(A,1))[1:-1,1:-1]/Q,0,1);gx,gy=np.meshgrid(np.arange(A.shape[1])+x0,np.arange(A.shape[0])+y0)
         rag=.75+.5*LAT[(gy//Q)%32,(gx//Q)%32,d]
